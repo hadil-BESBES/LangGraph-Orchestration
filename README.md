@@ -100,7 +100,20 @@ Inspect active settings, extract structured profiles from PDF CVs, or run multi-
 | `uv run job-agent import-cv` | Extracts text from a `--pdf` CV, parses `CDI`/`CDD` & skills via LLM, and writes a gitignored JSON profile. |
 | `uv run job-agent compare` | Scores compatibility between a CV (`--cv` or `--profile`) and one offer (`--offer-url`, `--offer-file`, or `--offer-text`). |
 | `uv run job-agent match` | Runs the LangGraph orchestration pipeline to score, critique, and rank local (`--jobs`) or live (`--live`) offers. |
-| `uv run job-agent graph` | Prints or exports (`--output`) the compiled LangGraph Mermaid diagram (`--subgraph` for the worker loop). |
+| `uv run job-agent graph` | Prints or exports (`--output`) the compiled LangGraph Mermaid diagram (`--subgraph` or `--chat`). |
+| `uv run job-agent tools` | Lists all registered LangGraph `@tool` capabilities and whether each invokes an LLM. |
+| `uv run job-agent chat` | Starts an interactive multi-turn conversational session powered by `JobMatchChatAgent` (`ToolNode`). |
+
+### Available `@tool` Capabilities
+
+| Tool | LLM Call | Description |
+|---|---|---|
+| `list_job_sources` | No | Metadata only. Returns available job boards, masked LLM config, and registered tools. |
+| `search_job_offers` | No | Retrieval & Stage-1 pre-ranking only across local JSON or the 5 free live APIs. |
+| `import_cv_profile` | Yes | Extracts text from a PDF CV into a validated `CandidateProfile` JSON (`CDI`/`CDD` aware). |
+| `match_and_rank_jobs` | Yes | Full LangGraph orchestration (`Send` fan-out + self-critique retry loop) returning ranked matches. |
+| `compare_cv_to_offer` | Yes | Scores a CV/profile against one external offer (URL, file, or text) via the critique subgraph. |
+| `get_workflow_diagram` | No | Returns the live compiled Mermaid diagram for the main orchestrator or worker subgraph. |
 
 **Precision & Orchestration Flags**
 

@@ -1,0 +1,321 @@
+"""Clear LangChain/LangGraph @tool definitions exposing agent capabilities."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from uuid import uuid4
+
+from langchain_core.tools import BaseTool, tool
+
+from job_match_agent.cv_parser import CVProfileParser
+from job_match_agent.graph.workflow import JobMatchOrchestrator
+from job_match_agent.job_source import (
+    JsonJobSource,
+    MultiSourceJobAggregator,
+    ProfileLoader,
+)
+from job_match_agent.llm_client import SupportsJsonCompletion
+from job_match_agent.models import LLMSettings, ToolDescriptor
+
+TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
+    ToolDescriptor(
+        name="list_job_sources",
+        description=(
+            "Metadata only. Returns available free job boards, masked LLM "
+            "settings, and registered agent tool capabilities (no LLM call)."
+        ),
+        uses_llm=False,
+    ),
+    ToolDescriptor(
+        name="search_job_offers",
+        description=(
+            "Retrieval and Stage-1 pre-ranking only. Fetches job offers from "
+            "local JSON or the 5 free live APIs without calling the LLM."
+        ),
+        uses_llm=False,
+    ),
+    ToolDescriptor(
+        name="import_cv_profile",
+        description=(
+            "Parses a candidate CV PDF into a validated CandidateProfile JSON "
+            "with deterministic CDI/CDD contract extraction."
+        ),
+        uses_llm=True,
+    ),
+    ToolDescriptor(
+        name="match_and_rank_jobs",
+        description=(
+            "Full LangGraph orchestration. Runs profile ingestion, job "
+            "acquisition, parallel Send fan-out, and self-critique retries."
+        ),
+        uses_llm=True,
+    ),
+    ToolDescriptor(
+        name="compare_cv_to_offer",
+        description=(
+            "Scores compatibility between a candidate CV/profile and one "
+            "external offer (URL, file, or text) via the critique subgraph."
+        ),
+        uses_llm=True,
+    ),
+    ToolDescriptor(
+        name="get_workflow_diagram",
+        description=(
+            "Returns the compiled LangGraph Mermaid diagram for the main "
+            "orchestrator or the evaluation/self-critique worker subgraph."
+        ),
+        uses_llm=False,
+    ),
+)
+
+
+def _split_csv_arg(raw_value: str | None) -> list[str]:
+    """Split a comma-separated string argument into stripped non-empty tokens.
+
+    Args:
+        raw_value: Optional comma-separated string.
+
+    Returns:
+        List of stripped non-empty string items.
+    """
+    if not raw_value:
+        return []
+    return [part.strip() for part in raw_value.split(",") if part.strip()]
+
+
+def build_agent_tools(
+    llm_client: SupportsJsonCompletion,
+    settings: LLMSettings | None = None,
+    orchestrator: JobMatchOrchestrator | None = None,
+) -> list[BaseTool]:
+    """Construct dependency-injected LangGraph ``@tool`` wrappers.
+
+    Args:
+        llm_client: Active LLM client implementing ``SupportsJsonCompletion``.
+        settings: Optional resolved ``LLMSettings`` for metadata reporting.
+        orchestrator: Optional pre-built ``JobMatchOrchestrator`` instance.
+
+    Returns:
+        Ordered list of 6 ``BaseTool`` instances matching ``TOOL_CATALOG``.
+    """
+    active_settings = settings or LLMSettings.from_env()
+    active_orchestrator = orchestrator or JobMatchOrchestrator(llm_client=llm_client)
+
+    @tool
+    def list_job_sources() -> dict[str, object]:
+        """List supported job boards, masked LLM configuration, and tool metadata.
+
+        Returns:
+            Dictionary containing available job board names, masked LLM
+            configuration, and the structured ``TOOL_CATALOG`` entries.
+        """
+        return {
+            "sources": list(MultiSourceJobAggregator.SOURCE_REGISTRY),
+            "llm_config": {
+                "base_url": active_settings.base_url,
+                "api_key": active_settings.masked_api_key(),
+                "model": active_settings.model,
+                "temperature": active_settings.temperature,
+            },
+            "tools": [descriptor.model_dump() for descriptor in TOOL_CATALOG],
+        }
+
+    @tool
+    def search_job_offers(
+        live: bool = False,
+        sources: str = "all",
+        jobs_path: str = "examples/sample_jobs.json",
+        profile_path: str | None = None,
+        keyword: str | None = None,
+        limit: int = 5,
+    ) -> dict[str, object]:
+        """Fetch and Stage-1 pre-rank job offers without calling an LLM.
+
+        Args:
+            live: When ``True``, query free public job boards; else read local JSON.
+            sources: Comma-separated live source names or ``"all"``.
+            jobs_path: Path to local job offers JSON when ``live=False``.
+            profile_path: Optional candidate profile JSON path for pre-ranking.
+            keyword: Optional keyword filter applied to fetched job offers.
+            limit: Maximum number of pre-ranked offers to return.
+
+        Returns:
+            Dictionary with ``count``, serialized ``offers``, and ``warnings``.
+        """
+        profile = ProfileLoader().load(Path(profile_path)) if profile_path else None
+        if live:
+            source_list = _split_csv_arg(sources) or ["all"]
+            aggregator = MultiSourceJobAggregator.from_names(source_list)
+            offers = aggregator.fetch_jobs(
+                keyword=keyword,
+                profile=profile,
+                limit=limit,
+            )
+            warnings = list(aggregator.last_errors)
+        else:
+            offers = JsonJobSource().load_jobs(Path(jobs_path), limit=limit)
+            warnings = []
+
+        return {
+            "count": len(offers),
+            "offers": [offer.model_dump() for offer in offers],
+            "warnings": warnings,
+        }
+
+    @tool
+    def import_cv_profile(
+        pdf_path: str,
+        output_path: str | None = None,
+    ) -> dict[str, object]:
+        """Extract text from a PDF CV and return a validated CandidateProfile.
+
+        Args:
+            pdf_path: Filesystem path to the candidate's PDF CV file.
+            output_path: Optional destination path to save the parsed JSON profile.
+
+        Returns:
+            Dictionary containing the parsed ``profile`` and ``saved_to`` path.
+        """
+        parser = CVProfileParser(llm_client=llm_client)
+        profile = parser.parse_pdf(Path(pdf_path))
+        saved_to: str | None = None
+        if output_path:
+            written = parser.save_profile_json(profile, Path(output_path))
+            saved_to = str(written)
+        return {
+            "profile": profile.model_dump(),
+            "saved_to": saved_to,
+        }
+
+    @tool
+    def match_and_rank_jobs(
+        profile_path: str = "examples/candidate_profile.json",
+        cv_path: str | None = None,
+        live: bool = False,
+        sources: str = "all",
+        jobs_path: str = "examples/sample_jobs.json",
+        keyword: str | None = None,
+        limit: int = 5,
+        min_score: int = 0,
+        max_retries: int = 2,
+    ) -> dict[str, object]:
+        """Run the full LangGraph orchestrator to score, critique, and rank offers.
+
+        Args:
+            profile_path: Path to candidate profile JSON (used when ``cv_path`` is
+                omitted).
+            cv_path: Optional path to a PDF CV file overriding ``profile_path``.
+            live: When ``True``, fetch live offers across public boards.
+            sources: Comma-separated live board names or ``"all"``.
+            jobs_path: Local job offers JSON file path when ``live=False``.
+            keyword: Optional keyword filter for live job feeds.
+            limit: Maximum number of candidate jobs to evaluate.
+            min_score: Minimum compatibility score threshold (0-100).
+            max_retries: Maximum self-critique/JSON retry attempts per offer.
+
+        Returns:
+            Dictionary containing ``count``, ranked ``results``, and ``warnings``.
+        """
+        run_id = f"tool-match-{uuid4().hex[:8]}"
+        final_state = active_orchestrator.run(
+            {
+                "mode": "match",
+                "profile_path": Path(profile_path),
+                "cv_path": Path(cv_path) if cv_path else None,
+                "live": live,
+                "sources": _split_csv_arg(sources) or ["all"],
+                "jobs_path": Path(jobs_path),
+                "keyword": keyword,
+                "limit": limit,
+                "min_score": min_score,
+                "max_retries": max_retries,
+                "enable_hitl": False,
+            },
+            thread_id=run_id,
+        )
+        ranked = list(final_state.get("ranked_results") or [])
+        return {
+            "count": len(ranked),
+            "results": [item.model_dump() for item in ranked],
+            "warnings": list(final_state.get("warnings") or []),
+        }
+
+    @tool
+    def compare_cv_to_offer(
+        profile_path: str = "examples/candidate_profile.json",
+        cv_path: str | None = None,
+        offer_url: str | None = None,
+        offer_file: str | None = None,
+        offer_text: str | None = None,
+        offer_title: str | None = None,
+        offer_company: str | None = None,
+        max_retries: int = 2,
+    ) -> dict[str, object]:
+        """Score compatibility between a CV/profile and a single job offer.
+
+        Args:
+            profile_path: Path to candidate profile JSON (used when ``cv_path`` is
+                omitted).
+            cv_path: Optional path to a PDF CV file overriding ``profile_path``.
+            offer_url: External HTTP/HTTPS URL of the job posting.
+            offer_file: Local file path (``.txt``, ``.md``, or ``.json``) for offer.
+            offer_text: Raw inline job offer description text.
+            offer_title: Optional title override for the job offer.
+            offer_company: Optional company name override for the job offer.
+            max_retries: Maximum self-critique/JSON retry attempts.
+
+        Returns:
+            Dictionary wrapping the validated ``JobMatchResult`` under ``result``.
+
+        Raises:
+            ValueError: If no offer input is supplied or evaluation yields no result.
+        """
+        if not (offer_url or offer_file or offer_text):
+            raise ValueError(
+                "Provide at least one of offer_url, offer_file, or offer_text."
+            )
+
+        run_id = f"tool-compare-{uuid4().hex[:8]}"
+        final_state = active_orchestrator.run(
+            {
+                "mode": "compare",
+                "profile_path": Path(profile_path),
+                "cv_path": Path(cv_path) if cv_path else None,
+                "offer_url": offer_url,
+                "offer_file": Path(offer_file) if offer_file else None,
+                "offer_text": offer_text,
+                "offer_overrides": {
+                    "title": offer_title,
+                    "company": offer_company,
+                },
+                "max_retries": max_retries,
+                "enable_hitl": False,
+            },
+            thread_id=run_id,
+        )
+        ranked = list(final_state.get("ranked_results") or [])
+        if not ranked:
+            raise ValueError("Offer comparison produced no evaluation result.")
+        return {"result": ranked[0].model_dump()}
+
+    @tool
+    def get_workflow_diagram(include_worker: bool = False) -> str:
+        """Return the compiled LangGraph workflow diagram in Mermaid format.
+
+        Args:
+            include_worker: When ``True``, return the self-critique worker subgraph
+                diagram instead of the top-level orchestrator diagram.
+
+        Returns:
+            Mermaid flowchart definition string.
+        """
+        return active_orchestrator.render_mermaid(include_worker=include_worker)
+
+    return [
+        list_job_sources,
+        search_job_offers,
+        import_cv_profile,
+        match_and_rank_jobs,
+        compare_cv_to_offer,
+        get_workflow_diagram,
+    ]

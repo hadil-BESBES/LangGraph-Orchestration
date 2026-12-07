@@ -42,7 +42,19 @@ Follow these conventions when building or extending workflows in
    - When `enable_hitl=True`, pause in `human_review_gate` via `interrupt(...)`
      and resume via `Command(resume=selected_ids)` on the same `thread_id`.
 
-## 4. Offline Testing & Visualization
+## 4. Explicit `@tool` Layer & Conversational `ToolNode` Agent
+
+- Define explicit, self-describing `@tool` wrappers in `src/job_match_agent/graph/tools.py`
+  (`TOOL_CATALOG` + `build_agent_tools(llm_client, settings, orchestrator)`), clearly
+  separating metadata/retrieval-only tools (`list_job_sources`, `search_job_offers`,
+  `get_workflow_diagram`) from LLM-backed tools (`import_cv_profile`,
+  `match_and_rank_jobs`, `compare_cv_to_offer`).
+- Expose multi-turn interactive conversation via `JobMatchChatAgent` in
+  `src/job_match_agent/graph/chat_agent.py` using `StateGraph(MessagesState)`,
+  `ToolNode`, `tools_condition`, `InMemorySaver`, and an Ollama-safe fallback when
+  `bind_tools` is unsupported.
+
+## 5. Offline Testing & Visualization
 
 - Inject deterministic fakes implementing `SupportsJsonCompletion` or mock
   `BaseChatModel` instances—unit tests must never require live API calls.
