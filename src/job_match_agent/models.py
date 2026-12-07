@@ -10,7 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class LLMSettings(BaseModel):
-    """Runtime settings for connecting to an OpenAI-compatible LLM endpoint."""
+    """Runtime settings for connecting to an OpenAI-compatible LLM endpoint.
+
+    Attributes:
+        base_url (str): Base URL of the OpenAI-compatible HTTP endpoint.
+        api_key (str): API key or local placeholder token (for example, ``ollama``).
+        model (str): Target model identifier served by the endpoint.
+        temperature (float): Sampling temperature in the range ``[0.0, 2.0]``.
+    """
 
     model_config = ConfigDict(str_strip_whitespace=True, frozen=True)
 
@@ -22,13 +29,27 @@ class LLMSettings(BaseModel):
     @field_validator("base_url")
     @classmethod
     def validate_base_url(cls, value: str) -> str:
-        """Ensure base_url uses http:// or https://."""
+        """Ensure base_url uses http:// or https://.
+
+        Args:
+            value: Raw base URL string to validate.
+
+        Returns:
+            The validated base URL string.
+
+        Raises:
+            ValueError: If ``value`` does not start with ``http://`` or ``https://``.
+        """
         if not value.startswith(("http://", "https://")):
             raise ValueError("base_url must start with 'http://' or 'https://'")
         return value
 
     def masked_api_key(self) -> str:
-        """Return a safe masked representation of the configured API key."""
+        """Return a safe masked representation of the configured API key.
+
+        Returns:
+            A redacted key string safe for terminal display.
+        """
         if self.api_key == "ollama":
             return "ollama"
         if len(self.api_key) <= 4:
@@ -37,7 +58,15 @@ class LLMSettings(BaseModel):
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> LLMSettings:
-        """Load LLM settings from environment variables or a custom mapping."""
+        """Load LLM settings from environment variables or a custom mapping.
+
+        Args:
+            env: Optional mapping of environment variable names to values. When
+                omitted, loads ``.env`` and reads ``os.environ``.
+
+        Returns:
+            A validated ``LLMSettings`` instance populated from the environment.
+        """
         if env is None:
             load_dotenv(override=False)
             source: Mapping[str, str] = os.environ
@@ -63,7 +92,23 @@ class LLMSettings(BaseModel):
 
 
 class CandidateProfile(BaseModel):
-    """Structured representation of a candidate's skills, criteria, and interests."""
+    """Structured representation of a candidate's skills, criteria, and interests.
+
+    Attributes:
+        name (str): Candidate full name.
+        title (str): Current or target job title.
+        experience_level (str): Seniority tier (for example, ``Junior``, ``Senior``).
+        years_experience (int): Total years of relevant experience (0-60).
+        skills (list[str]): Core technical and domain skills.
+        interests (list[str]): Career interests or focus areas.
+        keywords (list[str]): Search keywords for job matching.
+        domains (list[str]): Target industry domains.
+        contract_types (list[str]): Desired contract types (for example, ``CDI``).
+        preferred_locations (list[str]): Preferred cities, countries, or ``Remote``.
+        work_modes (list[str]): Preferred work modes (``Remote``, ``Hybrid``).
+        languages (list[str]): Spoken or working languages.
+        summary (str): Short narrative summary of the candidate profile.
+    """
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -83,7 +128,22 @@ class CandidateProfile(BaseModel):
 
 
 class JobOffer(BaseModel):
-    """Structured representation of a job posting."""
+    """Structured representation of a job posting.
+
+    Attributes:
+        id (str): Unique job identifier within its source.
+        title (str): Job posting title.
+        company (str): Hiring company name.
+        location (str): Geographic location or ``Remote``.
+        work_mode (str): Work arrangement (``Remote``, ``Hybrid``, ``On-site``).
+        contract_type (str): Employment contract type.
+        experience_level (str): Expected seniority level.
+        domain (str): Industry or technical domain.
+        description (str): Full job description text.
+        required_skills (list[str]): Listed required or tagged skills.
+        url (str | None): Optional public URL to the job posting.
+        source (str): Origin feed or loader identifier.
+    """
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -102,7 +162,15 @@ class JobOffer(BaseModel):
 
 
 class LLMJobEvaluation(BaseModel):
-    """Validated JSON evaluation payload returned by the LLM."""
+    """Validated JSON evaluation payload returned by the LLM.
+
+    Attributes:
+        score (int): Compatibility score from 0 to 100.
+        matching_skills (list[str]): Candidate skills aligned with the offer.
+        missing_skills (list[str]): Offer skills missing from the candidate profile.
+        criteria_alignment (str): Summary of alignment across job-search criteria.
+        tailored_pitch (str): Concise application pitch tailored to the offer.
+    """
 
     score: int = Field(ge=0, le=100)
     matching_skills: list[str] = Field(default_factory=list)
@@ -112,7 +180,16 @@ class LLMJobEvaluation(BaseModel):
 
 
 class JobMatchResult(BaseModel):
-    """Combined job offer and AI compatibility evaluation."""
+    """Combined job offer and AI compatibility evaluation.
+
+    Attributes:
+        job (JobOffer): Evaluated job posting.
+        score (int): Compatibility score from 0 to 100.
+        matching_skills (list[str]): Candidate skills aligned with the offer.
+        missing_skills (list[str]): Offer skills missing from the candidate profile.
+        criteria_alignment (str): Summary of alignment across job-search criteria.
+        tailored_pitch (str): Concise application pitch tailored to the offer.
+    """
 
     job: JobOffer
     score: int = Field(ge=0, le=100)
@@ -123,7 +200,11 @@ class JobMatchResult(BaseModel):
 
     @property
     def fit_label(self) -> str:
-        """Return a human-readable fit category derived from the score."""
+        """Human-readable fit category derived from the score.
+
+        Returns:
+            One of ``Strong Match``, ``Moderate Match``, or ``Low Match``.
+        """
         if self.score >= 75:
             return "Strong Match"
         if self.score >= 50:

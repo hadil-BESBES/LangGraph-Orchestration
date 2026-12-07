@@ -25,14 +25,28 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 
 def _strip_html(raw_html: str) -> str:
-    """Remove HTML tags, decode HTML entities, and collapse whitespace."""
+    """Remove HTML tags, decode HTML entities, and collapse whitespace.
+
+    Args:
+        raw_html: Raw HTML string to sanitize.
+
+    Returns:
+        Clean plain-text representation.
+    """
     without_tags = _HTML_TAG_RE.sub(" ", raw_html)
     decoded = html.unescape(without_tags)
     return _WHITESPACE_RE.sub(" ", decoded).strip()
 
 
 def _extract_json_ld_job_posting(raw_html: str) -> dict[str, object] | None:
-    """Extract a schema.org JobPosting dictionary from JSON-LD script tags."""
+    """Extract a schema.org JobPosting dictionary from JSON-LD script tags.
+
+    Args:
+        raw_html: Full HTML document text.
+
+    Returns:
+        First matching ``JobPosting`` dictionary if found, otherwise ``None``.
+    """
 
     def _find_posting(node: object) -> dict[str, object] | None:
         if isinstance(node, dict):
@@ -68,7 +82,14 @@ def _extract_json_ld_job_posting(raw_html: str) -> dict[str, object] | None:
 
 
 def _extract_json_ld_location(posting: dict[str, object]) -> str:
-    """Extract a readable location string from a schema.org JobPosting."""
+    """Extract a readable location string from a schema.org JobPosting.
+
+    Args:
+        posting: Parsed JSON-LD ``JobPosting`` dictionary.
+
+    Returns:
+        Human-readable location string, ``Remote``, or ``Unspecified``.
+    """
     job_loc = posting.get("jobLocation")
     first_loc = job_loc[0] if isinstance(job_loc, list) and job_loc else job_loc
     if isinstance(first_loc, dict):
@@ -93,7 +114,11 @@ class SingleOfferLoader:
     """Load a single job offer from plain text, Markdown, JSON, or an external URL."""
 
     def __init__(self, http_client: httpx.Client | None = None) -> None:
-        """Initialize the loader with an optional injected httpx.Client."""
+        """Initialize the loader with an optional injected httpx.Client.
+
+        Args:
+            http_client: Optional pre-configured ``httpx.Client`` instance.
+        """
         self._http_client = http_client
 
     def from_text(
@@ -104,7 +129,21 @@ class SingleOfferLoader:
         location: str = "Unspecified",
         contract_type: str = "Unspecified",
     ) -> JobOffer:
-        """Build a validated JobOffer from raw job description text."""
+        """Build a validated JobOffer from raw job description text.
+
+        Args:
+            text: Raw job offer description text.
+            title: Job title fallback or override.
+            company: Company name fallback or override.
+            location: Work location fallback or override.
+            contract_type: Contract type fallback or override.
+
+        Returns:
+            Validated ``JobOffer`` built from the provided text.
+
+        Raises:
+            ValueError: If ``text`` is empty after stripping whitespace.
+        """
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("Job offer text cannot be empty.")
@@ -126,7 +165,22 @@ class SingleOfferLoader:
         location: str | None = None,
         contract_type: str | None = None,
     ) -> JobOffer:
-        """Load a single JobOffer from a .json, .txt, or .md file."""
+        """Load a single JobOffer from a .json, .txt, or .md file.
+
+        Args:
+            path: Path to the local job offer file.
+            title: Optional job title override.
+            company: Optional company name override.
+            location: Optional work location override.
+            contract_type: Optional contract type override.
+
+        Returns:
+            Validated ``JobOffer`` loaded from ``path``.
+
+        Raises:
+            FileNotFoundError: If ``path`` does not exist.
+            ValueError: If the file is empty.
+        """
         if not path.is_file():
             raise FileNotFoundError(f"Job offer file not found: {path}")
 
@@ -163,7 +217,22 @@ class SingleOfferLoader:
         location: str | None = None,
         contract_type: str | None = None,
     ) -> JobOffer:
-        """Fetch and extract a single JobOffer from an external job posting URL."""
+        """Fetch and extract a single JobOffer from an external job posting URL.
+
+        Args:
+            url: External HTTP/HTTPS URL of the job posting.
+            title: Optional job title override.
+            company: Optional company name override.
+            location: Optional work location override.
+            contract_type: Optional contract type override.
+
+        Returns:
+            Validated ``JobOffer`` extracted from JSON-LD or HTML body text.
+
+        Raises:
+            ValueError: If the URL scheme is invalid, fetching fails, or the
+                extracted description is too short.
+        """
         cleaned_url = url.strip()
         if not cleaned_url.startswith(("http://", "https://")):
             raise ValueError("Job offer URL must start with 'http://' or 'https://'.")

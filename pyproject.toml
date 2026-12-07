@@ -42,7 +42,14 @@ line-length = 88
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+preview = true
+select = ["E", "F", "I", "UP", "B", "D", "DOC"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D", "DOC"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

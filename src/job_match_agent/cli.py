@@ -37,10 +37,24 @@ class _TeeStream:
     """Mirror terminal output to both stdout and a live log file for Wave Terminal."""
 
     def __init__(self, primary: TextIO, mirror: TextIO) -> None:
+        """Initialize the tee stream with primary and mirror text streams.
+
+        Args:
+            primary: Primary stream (such as ``sys.stdout``).
+            mirror: Secondary file stream receiving mirrored output.
+        """
         self._primary = primary
         self._mirror = mirror
 
     def write(self, data: str) -> int:
+        """Write text to both the primary stream and mirror log file.
+
+        Args:
+            data: Text payload to write.
+
+        Returns:
+            Number of characters written to the primary stream.
+        """
         written = self._primary.write(data)
         self._primary.flush()
         self._mirror.write(data)
@@ -48,17 +62,29 @@ class _TeeStream:
         return written
 
     def flush(self) -> None:
+        """Flush both the primary and mirror output streams."""
         self._primary.flush()
         self._mirror.flush()
 
 
 def _parse_csv(raw_value: str) -> list[str]:
-    """Split a comma-separated CLI flag value into clean non-empty items."""
+    """Split a comma-separated CLI flag value into clean non-empty items.
+
+    Args:
+        raw_value: Comma-separated CLI string value.
+
+    Returns:
+        List of stripped non-empty tokens.
+    """
     return [part.strip() for part in raw_value.split(",") if part.strip()]
 
 
 class JobAgentCLI:
-    """Object-oriented CLI runner for the job-match-agent assistant."""
+    """Object-oriented CLI runner for the job-match-agent assistant.
+
+    Attributes:
+        prog (str): Program name displayed in CLI usage and logs.
+    """
 
     def __init__(
         self,
@@ -66,14 +92,24 @@ class JobAgentCLI:
         llm_client: SupportsJsonCompletion | None = None,
         console: Console | None = None,
     ) -> None:
-        """Initialize the CLI runner with optional injected client and console."""
+        """Initialize the CLI runner with optional injected client and console.
+
+        Args:
+            prog: Program name shown in help and usage output.
+            llm_client: Optional injected LLM client for offline testing.
+            console: Optional Rich ``Console`` instance for capturing output.
+        """
         self.prog = prog
         self._llm_client = llm_client
         self._injected_console = console
         self._console = console or Console()
 
     def build_parser(self) -> argparse.ArgumentParser:
-        """Build and return the argument parser with subcommands."""
+        """Build and return the argument parser with subcommands.
+
+        Returns:
+            Configured ``argparse.ArgumentParser`` with all CLI subcommands.
+        """
         parser = argparse.ArgumentParser(
             prog=self.prog,
             description=(
@@ -252,7 +288,11 @@ class JobAgentCLI:
 
     @staticmethod
     def _add_profile_override_args(subparser: argparse.ArgumentParser) -> None:
-        """Attach precision job-hunting override flags to a subcommand parser."""
+        """Attach precision job-hunting override flags to a subcommand parser.
+
+        Args:
+            subparser: Subcommand parser receiving profile override options.
+        """
         subparser.add_argument(
             "--level",
             type=str,
@@ -292,7 +332,11 @@ class JobAgentCLI:
 
     @staticmethod
     def _add_llm_override_args(subparser: argparse.ArgumentParser) -> None:
-        """Attach common LLM endpoint override flags to a subcommand parser."""
+        """Attach common LLM endpoint override flags to a subcommand parser.
+
+        Args:
+            subparser: Subcommand parser receiving endpoint override options.
+        """
         subparser.add_argument(
             "--base-url",
             type=str,
@@ -314,7 +358,14 @@ class JobAgentCLI:
 
     @staticmethod
     def _resolve_settings(args: argparse.Namespace) -> LLMSettings:
-        """Load LLMSettings from environment variables with optional CLI overrides."""
+        """Load LLMSettings from environment variables with optional CLI overrides.
+
+        Args:
+            args: Parsed CLI namespace containing optional endpoint overrides.
+
+        Returns:
+            Resolved immutable ``LLMSettings`` instance.
+        """
         base_settings = LLMSettings.from_env()
         updates: dict[str, str] = {}
         if getattr(args, "base_url", None):
@@ -329,7 +380,15 @@ class JobAgentCLI:
     def _apply_profile_overrides(
         profile: CandidateProfile, args: argparse.Namespace
     ) -> CandidateProfile:
-        """Apply optional CLI precision-criteria overrides to CandidateProfile."""
+        """Apply optional CLI precision-criteria overrides to CandidateProfile.
+
+        Args:
+            profile: Base ``CandidateProfile`` loaded from JSON or PDF.
+            args: Parsed CLI namespace with optional profile override flags.
+
+        Returns:
+            Updated ``CandidateProfile`` reflecting CLI overrides.
+        """
         updates: dict[str, object] = {}
         if getattr(args, "level", None):
             updates["experience_level"] = args.level.strip()
@@ -354,7 +413,11 @@ class JobAgentCLI:
         return profile.model_copy(update=updates) if updates else profile
 
     def _render_config(self, settings: LLMSettings) -> None:
-        """Print active AI endpoint configuration safely using Rich."""
+        """Print active AI endpoint configuration safely using Rich.
+
+        Args:
+            settings: Active ``LLMSettings`` to display with masked secrets.
+        """
         table = Table(show_header=False, box=None)
         table.add_row("[bold cyan]Base URL[/bold cyan]", settings.base_url)
         table.add_row("[bold cyan]API Key[/bold cyan]", settings.masked_api_key())
@@ -367,7 +430,12 @@ class JobAgentCLI:
     def _render_imported_profile(
         self, profile: CandidateProfile, output_path: Path
     ) -> None:
-        """Print a summary panel of the extracted CandidateProfile JSON."""
+        """Print a summary panel of the extracted CandidateProfile JSON.
+
+        Args:
+            profile: Extracted and enriched ``CandidateProfile``.
+            output_path: File path where the profile JSON was saved.
+        """
         table = Table(show_header=False, box=None)
         table.add_row("[bold cyan]Name[/bold cyan]", profile.name)
         table.add_row("[bold cyan]Title[/bold cyan]", profile.title)
@@ -396,7 +464,11 @@ class JobAgentCLI:
         self._console.print(f"[green]Saved profile JSON to {output_path}[/green]")
 
     def _render_results(self, results: Sequence[JobMatchResult]) -> None:
-        """Render ranked job match results in a Rich table and detail panels."""
+        """Render ranked job match results in a Rich table and detail panels.
+
+        Args:
+            results: Ordered sequence of ``JobMatchResult`` entries to render.
+        """
         if not results:
             self._console.print(
                 "[yellow]No job offers matched the minimum score threshold.[/yellow]"
@@ -449,7 +521,14 @@ class JobAgentCLI:
             )
 
     def _run_import_cv(self, args: argparse.Namespace) -> int:
-        """Execute the import-cv subcommand."""
+        """Execute the import-cv subcommand.
+
+        Args:
+            args: Parsed CLI arguments for ``import-cv``.
+
+        Returns:
+            Process exit code (``0`` on success).
+        """
         settings = self._resolve_settings(args)
         client = self._llm_client or OpenAICompatibleClient(settings=settings)
         self._console.print(
@@ -464,7 +543,14 @@ class JobAgentCLI:
         return 0
 
     def _run_match(self, args: argparse.Namespace) -> int:
-        """Execute the match subcommand."""
+        """Execute the match subcommand.
+
+        Args:
+            args: Parsed CLI arguments for ``match``.
+
+        Returns:
+            Process exit code (``0`` on success).
+        """
         settings = self._resolve_settings(args)
         client = self._llm_client or OpenAICompatibleClient(settings=settings)
 
@@ -529,7 +615,11 @@ class JobAgentCLI:
         return 0
 
     def _render_comparison(self, result: JobMatchResult) -> None:
-        """Render a single CV-vs-offer compatibility report panel."""
+        """Render a single CV-vs-offer compatibility report panel.
+
+        Args:
+            result: Evaluated ``JobMatchResult`` to display.
+        """
         matching = ", ".join(result.matching_skills) or "None listed"
         missing = ", ".join(result.missing_skills) or "None"
         criteria = result.criteria_alignment or "Not specified"
@@ -553,7 +643,18 @@ class JobAgentCLI:
         )
 
     def _run_compare(self, args: argparse.Namespace) -> int:
-        """Execute the compare subcommand for one CV against one job offer."""
+        """Execute the compare subcommand for one CV against one job offer.
+
+        Args:
+            args: Parsed CLI arguments for ``compare``.
+
+        Returns:
+            Process exit code (``0`` on success).
+
+        Raises:
+            ValueError: If none of ``--offer-url``, ``--offer-file``, or
+                ``--offer-text`` is provided.
+        """
         if not (args.offer_url or args.offer_file or args.offer_text):
             raise ValueError("Provide --offer-url, --offer-file, or --offer-text.")
 
@@ -618,7 +719,14 @@ class JobAgentCLI:
         return 0
 
     def run(self, argv: Sequence[str] | None = None) -> int:
-        """Parse CLI arguments and execute the requested subcommand."""
+        """Parse CLI arguments and execute the requested subcommand.
+
+        Args:
+            argv: Optional argument sequence replacing ``sys.argv[1:]``.
+
+        Returns:
+            Exit status code (``0`` on success, ``1`` on handled runtime errors).
+        """
         parser = self.build_parser()
         raw_args = list(argv) if argv is not None else sys.argv[1:]
         args = parser.parse_args(raw_args)
@@ -662,5 +770,10 @@ class JobAgentCLI:
 
 
 def main() -> None:
-    """Console script entrypoint registered in pyproject.toml."""
+    """Console script entrypoint registered in pyproject.toml.
+
+    Raises:
+        SystemExit: Always exits with the integer status code returned by
+            ``JobAgentCLI.run()``.
+    """
     raise SystemExit(JobAgentCLI().run())
