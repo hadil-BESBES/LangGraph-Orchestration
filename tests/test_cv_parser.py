@@ -1,0 +1,233 @@
+"""Unit tests for PDF text extraction, CVProfileParser, and CV CLI flows."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from pypdf import PdfWriter
+from rich.console import Console
+
+from job_match_agent.cli import JobAgentCLI
+from job_match_agent.cv_parser import CVProfileParser, PdfTextExtractor
+from job_match_agent.llm_client import LLMClientError
+from job_match_agent.models import CandidateProfile
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _write_minimal_text_pdf(path: Path, text: str) -> Path:
+    """Create a minimal valid single-page PDF containing extractable text."""
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET".encode("latin-1")
+    objects = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        (
+            b"3 0 obj\n"
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\n"
+            b"endobj\n"
+        ),
+        (
+            f"4 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode("latin-1")
+            + stream
+            + b"\nendstream\nendobj\n"
+        ),
+        (
+            b"5 0 obj\n"
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\n"
+            b"endobj\n"
+        ),
+    ]
+    header = b"%PDF-1.4\n"
+    offsets = [0]
+    body = bytearray(header)
+    for obj in objects:
+        offsets.append(len(body))
+        body.extend(obj)
+
+    xref_offset = len(body)
+    body.extend(f"xref\n0 {len(offsets)}\n".encode("latin-1"))
+    body.extend(b"0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        body.extend(f"{offset:010d} 00000 n \n".encode("latin-1"))
+    body.extend(
+        (
+            f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\n"
+            f"startxref\n{xref_offset}\n%%EOF\n"
+        ).encode("latin-1")
+    )
+    path.write_bytes(bytes(body))
+    return path
+
+
+class _FakeCVAndMatchClient:
+    """In-memory fake supporting both CV extraction and job match prompts."""
+
+    def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        if "resume parser" in system_prompt:
+            return json.dumps(
+                {
+                    "name": "Samira Benali",
+                    "title": "Junior AI & Python Engineer",
+                    "experience_level": "Junior",
+                    "years_experience": 2,
+                    "skills": ["Python", "FastAPI", "Pydantic", "Pytest"],
+                    "interests": ["AI Agents"],
+                    "keywords": ["Python", "LLM", "Backend"],
+                    "domains": ["SaaS"],
+                    "contract_types": ["Full-time"],
+                    "preferred_locations": ["Paris"],
+                    "work_modes": ["Hybrid"],
+                    "languages": ["English", "French"],
+                    "summary": "Python backend developer building AI tools.",
+                }
+            )
+        return json.dumps(
+            {
+                "score": 88,
+                "matching_skills": ["Python", "FastAPI"],
+                "missing_skills": [],
+                "criteria_alignment": "Strong alignment on Junior AI role.",
+                "tailored_pitch": "Ready to contribute with Python and Pydantic.",
+            }
+        )
+
+
+def test_pdf_text_extractor_reads_text_and_rejects_missing_or_empty(
+    tmp_path: Path,
+) -> None:
+    """PdfTextExtractor should extract text and fail cleanly on missing/blank PDFs."""
+    pdf_path = _write_minimal_text_pdf(
+        tmp_path / "cv.pdf",
+        "Samira Benali Python FastAPI Pydantic Engineer",
+    )
+    extracted = PdfTextExtractor().extract_text(pdf_path)
+    assert "Samira Benali" in extracted
+    assert "FastAPI" in extracted
+
+    with pytest.raises(FileNotFoundError):
+        PdfTextExtractor().extract_text(tmp_path / "missing.pdf")
+
+    blank_pdf = tmp_path / "blank.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    with blank_pdf.open("wb") as handle:
+        writer.write(handle)
+
+    with pytest.raises(ValueError, match="No extractable text"):
+        PdfTextExtractor().extract_text(blank_pdf)
+
+
+def test_cv_profile_parser_parses_pdf_and_saves_json(tmp_path: Path) -> None:
+    """CVProfileParser should convert PDF text to validated CandidateProfile JSON."""
+    pdf_path = _write_minimal_text_pdf(tmp_path / "cv.pdf", "Samira Python Engineer")
+    parser = CVProfileParser(llm_client=_FakeCVAndMatchClient())
+
+    profile = parser.parse_pdf(pdf_path)
+    assert profile.name == "Samira Benali"
+    assert "FastAPI" in profile.skills
+
+    out_path = tmp_path / "nested" / "my_profile.local.json"
+    parser.save_profile_json(profile, out_path)
+    assert out_path.is_file()
+    loaded = CandidateProfile.model_validate_json(out_path.read_text(encoding="utf-8"))
+    assert loaded == profile
+
+
+def test_cv_profile_parser_rejects_invalid_llm_schema() -> None:
+    """CVProfileParser should raise LLMClientError if LLM omits required fields."""
+
+    class _BadClient:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            return '{"name": "Incomplete Only"}'
+
+    parser = CVProfileParser(llm_client=_BadClient())
+    with pytest.raises(LLMClientError, match="CandidateProfile schema"):
+        parser.parse_text("Some CV text")
+
+
+def test_cli_import_cv_and_match_cv_end_to_end(tmp_path: Path) -> None:
+    """job-agent import-cv and match --cv should run end-to-end cleanly."""
+    pdf_path = _write_minimal_text_pdf(tmp_path / "cv.pdf", "Samira Python AI")
+    out_json = tmp_path / "profile.local.json"
+
+    console = Console(record=True)
+    cli = JobAgentCLI(llm_client=_FakeCVAndMatchClient(), console=console)
+
+    import_code = cli.run(
+        [
+            "import-cv",
+            "--pdf",
+            str(pdf_path),
+            "--output",
+            str(out_json),
+            "--contract",
+            "CDI",
+            "--domain",
+            "AI",
+        ]
+    )
+    assert import_code == 0
+    assert out_json.is_file()
+    saved = CandidateProfile.model_validate_json(out_json.read_text(encoding="utf-8"))
+    assert saved.contract_types == ["CDI"]
+    assert saved.domains == ["AI"]
+
+    match_code = cli.run(
+        [
+            "match",
+            "--cv",
+            str(pdf_path),
+            "--jobs",
+            str(REPO_ROOT / "examples" / "sample_jobs.json"),
+            "--limit",
+            "1",
+        ]
+    )
+    assert match_code == 0
+    assert "NovaFlow AI" in console.export_text()
+
+
+def test_cv_profile_parser_extracts_cdi_cdd_into_contracts_and_keywords(
+    tmp_path: Path,
+) -> None:
+    """CDI and CDD in CV text should populate contract_types and keywords."""
+
+    class _NoContractLLMClient:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            return json.dumps(
+                {
+                    "name": "Hadil",
+                    "title": "Ingenieur IA",
+                    "experience_level": "Junior",
+                    "years_experience": 1,
+                    "skills": ["Python", "FastAPI"],
+                    "keywords": ["Python"],
+                    "contract_types": [],
+                }
+            )
+
+    pdf_path = _write_minimal_text_pdf(
+        tmp_path / "cv_fr.pdf",
+        "Ingenieur IA - Recherche CDI ou CDD a Paris",
+    )
+    parser = CVProfileParser(llm_client=_NoContractLLMClient())
+    profile = parser.parse_pdf(pdf_path)
+
+    assert "CDI" in profile.contract_types
+    assert "CDD" in profile.contract_types
+    assert "CDI" in profile.keywords
+    assert "CDD" in profile.keywords
+
+    console = Console(record=True)
+    cli = JobAgentCLI(llm_client=_NoContractLLMClient(), console=console)
+    out_json = tmp_path / "out.local.json"
+    assert (
+        cli.run(["import-cv", "--pdf", str(pdf_path), "--output", str(out_json)]) == 0
+    )
+    rendered = console.export_text()
+    assert "Contract Types" in rendered
+    assert "CDI, CDD" in rendered

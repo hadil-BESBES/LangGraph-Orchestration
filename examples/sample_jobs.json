@@ -1,0 +1,41 @@
+[
+  {
+    "id": "job-ai-backend-01",
+    "title": "Junior AI Backend Engineer (Python)",
+    "company": "NovaFlow AI",
+    "location": "Remote",
+    "work_mode": "Remote",
+    "contract_type": "CDI",
+    "experience_level": "Junior",
+    "domain": "Artificial Intelligence / SaaS",
+    "description": "Build and maintain Python microservices powered by FastAPI, Pydantic, and OpenAI-compatible LLM agent endpoints. Write unit tests with pytest and ship containerized services via Docker.",
+    "required_skills": ["Python", "FastAPI", "Pydantic", "OpenAI SDK", "Pytest", "Docker"],
+    "url": "https://example.com/jobs/ai-backend-python"
+  },
+  {
+    "id": "job-fullstack-02",
+    "title": "Full-Stack Software Engineer (Python / React)",
+    "company": "CloudBridge",
+    "location": "Paris",
+    "work_mode": "Hybrid",
+    "contract_type": "CDI",
+    "experience_level": "Mid-Level",
+    "domain": "Cloud SaaS",
+    "description": "Develop customer-facing web dashboards in React and TypeScript alongside Python APIs. Experience with PostgreSQL, Git workflows, and CI/CD pipelines is valued.",
+    "required_skills": ["Python", "React", "TypeScript", "PostgreSQL", "Git"],
+    "url": "https://example.com/jobs/fullstack-python-react"
+  },
+  {
+    "id": "job-embedded-03",
+    "title": "Embedded Firmware Engineer (C / C++)",
+    "company": "AeroSensors",
+    "location": "Munich",
+    "work_mode": "On-site",
+    "contract_type": "Full-time",
+    "experience_level": "Senior",
+    "domain": "Industrial Hardware",
+    "description": "Design real-time bare-metal firmware in C and C++ for industrial ARM microcontrollers, CAN bus drivers, and RTOS scheduling.",
+    "required_skills": ["C", "C++", "RTOS", "ARM", "CAN Bus"],
+    "url": "https://example.com/jobs/embedded-firmware"
+  }
+]

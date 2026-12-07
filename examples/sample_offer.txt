@@ -1,0 +1,11 @@
+Junior AI Python Engineer (CDI) — NovaFlow AI
+Location: Paris / Remote (Hybrid)
+
+About the Role:
+We are looking for a Junior Python & AI Engineer on a permanent CDI contract to build LLM-powered developer tools and REST APIs.
+
+Requirements:
+- Strong Python 3.12+, FastAPI, and Pydantic v2 skills
+- Experience with OpenAI-compatible SDKs (OpenAI, Ollama, Groq)
+- Unit testing with pytest and Docker containerization
+- Fluency in French and English

@@ -1,0 +1,666 @@
+"""Command-line interface entrypoint for job-match-agent."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TextIO
+
+from pydantic import ValidationError
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from job_match_agent import __version__
+from job_match_agent.cv_parser import CVProfileParser
+from job_match_agent.job_source import (
+    JsonJobSource,
+    MultiSourceJobAggregator,
+    ProfileLoader,
+)
+from job_match_agent.llm_client import (
+    LLMClientError,
+    OpenAICompatibleClient,
+    SupportsJsonCompletion,
+)
+from job_match_agent.matcher import JobMatchAgent
+from job_match_agent.models import CandidateProfile, JobMatchResult, LLMSettings
+from job_match_agent.offer_loader import SingleOfferLoader
+
+LIVE_LOG_PATH = Path(".cache/live_terminal.log")
+
+
+class _TeeStream:
+    """Mirror terminal output to both stdout and a live log file for Wave Terminal."""
+
+    def __init__(self, primary: TextIO, mirror: TextIO) -> None:
+        self._primary = primary
+        self._mirror = mirror
+
+    def write(self, data: str) -> int:
+        written = self._primary.write(data)
+        self._primary.flush()
+        self._mirror.write(data)
+        self._mirror.flush()
+        return written
+
+    def flush(self) -> None:
+        self._primary.flush()
+        self._mirror.flush()
+
+
+def _parse_csv(raw_value: str) -> list[str]:
+    """Split a comma-separated CLI flag value into clean non-empty items."""
+    return [part.strip() for part in raw_value.split(",") if part.strip()]
+
+
+class JobAgentCLI:
+    """Object-oriented CLI runner for the job-match-agent assistant."""
+
+    def __init__(
+        self,
+        prog: str = "job-agent",
+        llm_client: SupportsJsonCompletion | None = None,
+        console: Console | None = None,
+    ) -> None:
+        """Initialize the CLI runner with optional injected client and console."""
+        self.prog = prog
+        self._llm_client = llm_client
+        self._injected_console = console
+        self._console = console or Console()
+
+    def build_parser(self) -> argparse.ArgumentParser:
+        """Build and return the argument parser with subcommands."""
+        parser = argparse.ArgumentParser(
+            prog=self.prog,
+            description=(
+                "AI-powered job search assistant that matches, scores, and ranks "
+                "job offers against a candidate profile using any OpenAI-compatible "
+                "endpoint (local Ollama or cloud BYOK)."
+            ),
+        )
+        parser.add_argument(
+            "--version",
+            action="version",
+            version=f"%(prog)s {__version__}",
+        )
+
+        subparsers = parser.add_subparsers(dest="command")
+
+        config_parser = subparsers.add_parser(
+            "config",
+            help="Show resolved OpenAI-compatible AI settings (Local Ollama / BYOK).",
+        )
+        self._add_llm_override_args(config_parser)
+
+        import_parser = subparsers.add_parser(
+            "import-cv",
+            help="Extract text from a CV PDF and save a CandidateProfile JSON file.",
+        )
+        import_parser.add_argument(
+            "--pdf",
+            type=Path,
+            required=True,
+            help="Path to the candidate CV PDF file.",
+        )
+        import_parser.add_argument(
+            "--output",
+            type=Path,
+            default=Path("my_profile.local.json"),
+            help="Output path for the generated CandidateProfile JSON.",
+        )
+        self._add_profile_override_args(import_parser)
+        self._add_llm_override_args(import_parser)
+
+        match_parser = subparsers.add_parser(
+            "match",
+            help="Match and rank job offers against a candidate profile.",
+        )
+        match_parser.add_argument(
+            "--profile",
+            type=Path,
+            default=Path("examples/candidate_profile.json"),
+            help="Path to candidate profile JSON file.",
+        )
+        match_parser.add_argument(
+            "--cv",
+            type=Path,
+            default=None,
+            help="Optional path to a candidate CV PDF file (overrides --profile).",
+        )
+        match_parser.add_argument(
+            "--jobs",
+            type=Path,
+            default=Path("examples/sample_jobs.json"),
+            help="Path to local job offers JSON file (ignored when --live is set).",
+        )
+        match_parser.add_argument(
+            "--live",
+            action="store_true",
+            help="Fetch live job postings from free public job APIs.",
+        )
+        match_parser.add_argument(
+            "--sources",
+            type=str,
+            default="all",
+            help=(
+                "Comma-separated free job APIs for --live: "
+                "all, arbeitnow, remotive, jobicy, himalayas, remoteok."
+            ),
+        )
+        match_parser.add_argument(
+            "--keyword",
+            type=str,
+            default=None,
+            help="Optional keyword filter when fetching --live job postings.",
+        )
+        match_parser.add_argument(
+            "--limit",
+            type=int,
+            default=5,
+            help="Maximum number of job offers to evaluate (default: 5).",
+        )
+        match_parser.add_argument(
+            "--min-score",
+            type=int,
+            default=0,
+            help="Minimum compatibility score (0-100) to include in output.",
+        )
+        self._add_profile_override_args(match_parser)
+        match_parser.add_argument(
+            "--output-json",
+            type=Path,
+            default=None,
+            help="Optional path to save ranked match results as JSON.",
+        )
+        self._add_llm_override_args(match_parser)
+
+        compare_parser = subparsers.add_parser(
+            "compare",
+            help=(
+                "Score compatibility between a provided CV and a single external "
+                "job offer (URL, file, or text)."
+            ),
+        )
+        compare_parser.add_argument(
+            "--profile",
+            type=Path,
+            default=Path("examples/candidate_profile.json"),
+            help="Path to candidate profile JSON file.",
+        )
+        compare_parser.add_argument(
+            "--cv",
+            type=Path,
+            default=None,
+            help="Optional path to a candidate CV PDF file (overrides --profile).",
+        )
+        compare_parser.add_argument(
+            "--offer-url",
+            type=str,
+            default=None,
+            help="External URL to a single job offer page.",
+        )
+        compare_parser.add_argument(
+            "--offer-file",
+            type=Path,
+            default=None,
+            help="Path to a single job offer file (.txt, .md, or .json).",
+        )
+        compare_parser.add_argument(
+            "--offer-text",
+            type=str,
+            default=None,
+            help="Raw job offer description text provided inline.",
+        )
+        compare_parser.add_argument(
+            "--offer-title",
+            type=str,
+            default=None,
+            help="Optional title override for the provided job offer.",
+        )
+        compare_parser.add_argument(
+            "--offer-company",
+            type=str,
+            default=None,
+            help="Optional company name override for the provided job offer.",
+        )
+        compare_parser.add_argument(
+            "--offer-location",
+            type=str,
+            default=None,
+            help="Optional location override for the provided job offer.",
+        )
+        compare_parser.add_argument(
+            "--offer-contract",
+            type=str,
+            default=None,
+            help="Optional contract type override (e.g., CDI, CDD, Full-time).",
+        )
+        self._add_profile_override_args(compare_parser)
+        compare_parser.add_argument(
+            "--output-json",
+            type=Path,
+            default=None,
+            help="Optional path to save the compatibility report as JSON.",
+        )
+        self._add_llm_override_args(compare_parser)
+
+        return parser
+
+    @staticmethod
+    def _add_profile_override_args(subparser: argparse.ArgumentParser) -> None:
+        """Attach precision job-hunting override flags to a subcommand parser."""
+        subparser.add_argument(
+            "--level",
+            type=str,
+            default=None,
+            help="Override target experience level / seniority (e.g., Junior, Mid).",
+        )
+        subparser.add_argument(
+            "--contract",
+            type=str,
+            default=None,
+            help="Override contract types (comma-separated, e.g., CDI,Full-time).",
+        )
+        subparser.add_argument(
+            "--domain",
+            type=str,
+            default=None,
+            help="Override target domains (comma-separated, e.g., AI,FinTech).",
+        )
+        subparser.add_argument(
+            "--location",
+            type=str,
+            default=None,
+            help="Override preferred locations (comma-separated, e.g., Paris,Remote).",
+        )
+        subparser.add_argument(
+            "--keywords",
+            type=str,
+            default=None,
+            help="Override search keywords (comma-separated, e.g., FastAPI,Agents).",
+        )
+        subparser.add_argument(
+            "--interests",
+            type=str,
+            default=None,
+            help="Override candidate interests (comma-separated).",
+        )
+
+    @staticmethod
+    def _add_llm_override_args(subparser: argparse.ArgumentParser) -> None:
+        """Attach common LLM endpoint override flags to a subcommand parser."""
+        subparser.add_argument(
+            "--base-url",
+            type=str,
+            default=None,
+            help="Override LLM_BASE_URL (e.g., http://localhost:11434/v1).",
+        )
+        subparser.add_argument(
+            "--api-key",
+            type=str,
+            default=None,
+            help="Override LLM_API_KEY (e.g., ollama or BYOK secret).",
+        )
+        subparser.add_argument(
+            "--model",
+            type=str,
+            default=None,
+            help="Override LLM_MODEL (e.g., gemma4:e4b, gpt-4o-mini).",
+        )
+
+    @staticmethod
+    def _resolve_settings(args: argparse.Namespace) -> LLMSettings:
+        """Load LLMSettings from environment variables with optional CLI overrides."""
+        base_settings = LLMSettings.from_env()
+        updates: dict[str, str] = {}
+        if getattr(args, "base_url", None):
+            updates["base_url"] = args.base_url
+        if getattr(args, "api_key", None):
+            updates["api_key"] = args.api_key
+        if getattr(args, "model", None):
+            updates["model"] = args.model
+        return base_settings.model_copy(update=updates) if updates else base_settings
+
+    @staticmethod
+    def _apply_profile_overrides(
+        profile: CandidateProfile, args: argparse.Namespace
+    ) -> CandidateProfile:
+        """Apply optional CLI precision-criteria overrides to CandidateProfile."""
+        updates: dict[str, object] = {}
+        if getattr(args, "level", None):
+            updates["experience_level"] = args.level.strip()
+        if getattr(args, "domain", None):
+            updates["domains"] = _parse_csv(args.domain)
+        if getattr(args, "location", None):
+            updates["preferred_locations"] = _parse_csv(args.location)
+        if getattr(args, "keywords", None):
+            updates["keywords"] = _parse_csv(args.keywords)
+        if getattr(args, "interests", None):
+            updates["interests"] = _parse_csv(args.interests)
+        if getattr(args, "contract", None):
+            contracts = _parse_csv(args.contract)
+            updates["contract_types"] = contracts
+            base_keywords = list(updates.get("keywords", profile.keywords))
+            seen = {item.lower() for item in base_keywords}
+            for contract in contracts:
+                if contract.lower() not in seen:
+                    seen.add(contract.lower())
+                    base_keywords.append(contract)
+            updates["keywords"] = base_keywords
+        return profile.model_copy(update=updates) if updates else profile
+
+    def _render_config(self, settings: LLMSettings) -> None:
+        """Print active AI endpoint configuration safely using Rich."""
+        table = Table(show_header=False, box=None)
+        table.add_row("[bold cyan]Base URL[/bold cyan]", settings.base_url)
+        table.add_row("[bold cyan]API Key[/bold cyan]", settings.masked_api_key())
+        table.add_row("[bold cyan]Model[/bold cyan]", settings.model)
+        table.add_row("[bold cyan]Temperature[/bold cyan]", str(settings.temperature))
+        self._console.print(
+            Panel(table, title="AI Endpoint Configuration (Local / BYOK)")
+        )
+
+    def _render_imported_profile(
+        self, profile: CandidateProfile, output_path: Path
+    ) -> None:
+        """Print a summary panel of the extracted CandidateProfile JSON."""
+        table = Table(show_header=False, box=None)
+        table.add_row("[bold cyan]Name[/bold cyan]", profile.name)
+        table.add_row("[bold cyan]Title[/bold cyan]", profile.title)
+        table.add_row(
+            "[bold cyan]Level[/bold cyan]",
+            f"{profile.experience_level} ({profile.years_experience} yrs)",
+        )
+        table.add_row(
+            "[bold cyan]Contract Types[/bold cyan]",
+            ", ".join(profile.contract_types) or "None specified",
+        )
+        table.add_row(
+            "[bold cyan]Locations[/bold cyan]",
+            ", ".join(profile.preferred_locations) or "None specified",
+        )
+        table.add_row("[bold cyan]Skills[/bold cyan]", ", ".join(profile.skills))
+        table.add_row(
+            "[bold cyan]Domains[/bold cyan]",
+            ", ".join(profile.domains) or "None specified",
+        )
+        table.add_row(
+            "[bold cyan]Keywords[/bold cyan]",
+            ", ".join(profile.keywords) or "None specified",
+        )
+        self._console.print(Panel(table, title="Imported Candidate Profile"))
+        self._console.print(f"[green]Saved profile JSON to {output_path}[/green]")
+
+    def _render_results(self, results: Sequence[JobMatchResult]) -> None:
+        """Render ranked job match results in a Rich table and detail panels."""
+        if not results:
+            self._console.print(
+                "[yellow]No job offers matched the minimum score threshold.[/yellow]"
+            )
+            return
+
+        table = Table(title="Ranked Job Matches")
+        table.add_column("Rank", justify="right", style="bold")
+        table.add_column("Score", justify="right")
+        table.add_column("Fit")
+        table.add_column("Role", style="bold cyan")
+        table.add_column("Company")
+        table.add_column("Source")
+        table.add_column("Contract")
+        table.add_column("Level")
+        table.add_column("Location")
+
+        for idx, result in enumerate(results, start=1):
+            table.add_row(
+                str(idx),
+                f"{result.score}/100",
+                result.fit_label,
+                result.job.title,
+                result.job.company,
+                result.job.source,
+                result.job.contract_type,
+                result.job.experience_level,
+                result.job.location,
+            )
+
+        self._console.print(table)
+        for idx, result in enumerate(results, start=1):
+            matching = ", ".join(result.matching_skills) or "None listed"
+            missing = ", ".join(result.missing_skills) or "None"
+            criteria = result.criteria_alignment or "Not specified"
+            body = (
+                f"[bold]Domain / Mode:[/bold] {result.job.domain} | "
+                f"{result.job.work_mode}\n"
+                f"[bold]Matching Skills:[/bold] {matching}\n"
+                f"[bold]Missing Skills:[/bold] {missing}\n"
+                f"[bold]Criteria Alignment:[/bold] {criteria}\n"
+                f"[bold]Tailored Pitch:[/bold] {result.tailored_pitch}"
+            )
+            self._console.print(
+                Panel(
+                    body,
+                    title=f"#{idx} — {result.job.title} @ {result.job.company} "
+                    f"({result.score}/100)",
+                )
+            )
+
+    def _run_import_cv(self, args: argparse.Namespace) -> int:
+        """Execute the import-cv subcommand."""
+        settings = self._resolve_settings(args)
+        client = self._llm_client or OpenAICompatibleClient(settings=settings)
+        self._console.print(
+            "[dim]Extracting text and generating structured profile from "
+            f"{args.pdf}...[/dim]"
+        )
+        parser = CVProfileParser(llm_client=client)
+        parsed = parser.parse_pdf(args.pdf)
+        profile = self._apply_profile_overrides(parsed, args)
+        parser.save_profile_json(profile, args.output)
+        self._render_imported_profile(profile, args.output)
+        return 0
+
+    def _run_match(self, args: argparse.Namespace) -> int:
+        """Execute the match subcommand."""
+        settings = self._resolve_settings(args)
+        client = self._llm_client or OpenAICompatibleClient(settings=settings)
+
+        if args.cv is not None:
+            self._console.print(
+                f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
+            )
+            base_profile = CVProfileParser(llm_client=client).parse_pdf(args.cv)
+        else:
+            base_profile = ProfileLoader().load(args.profile)
+
+        profile = self._apply_profile_overrides(base_profile, args)
+
+        if args.live:
+            aggregator = MultiSourceJobAggregator.from_names(_parse_csv(args.sources))
+            names = ", ".join(source.source_name for source in aggregator.sources)
+            self._console.print(f"[dim]Fetching live offers from: {names}...[/dim]")
+            jobs = aggregator.fetch_jobs(
+                keyword=args.keyword,
+                profile=profile,
+                limit=args.limit,
+            )
+            counts_summary = ", ".join(
+                f"{name}={count}"
+                for name, count in aggregator.last_source_counts.items()
+            )
+            if counts_summary:
+                self._console.print(
+                    f"[dim]Fetched candidate pools: {counts_summary}[/dim]"
+                )
+            for warning in aggregator.last_errors:
+                self._console.print(f"[yellow]Warning ({warning})[/yellow]")
+        else:
+            jobs = JsonJobSource().load_jobs(args.jobs, limit=args.limit)
+
+        if not jobs:
+            self._console.print("[yellow]No job offers found to evaluate.[/yellow]")
+            return 0
+
+        agent = JobMatchAgent(llm_client=client)
+        results = agent.rank_jobs(
+            profile=profile,
+            jobs=jobs,
+            min_score=args.min_score,
+            on_progress=lambda idx, total, job: self._console.print(
+                f"[dim]Evaluating job {idx}/{total}: "
+                f"{job.title} @ {job.company}...[/dim]"
+            ),
+        )
+        self._render_results(results)
+
+        if args.output_json:
+            payload = [result.model_dump() for result in results]
+            args.output_json.parent.mkdir(parents=True, exist_ok=True)
+            args.output_json.write_text(
+                json.dumps(payload, indent=2),
+                encoding="utf-8",
+            )
+            self._console.print(
+                f"[green]Saved {len(results)} result(s) to {args.output_json}[/green]"
+            )
+        return 0
+
+    def _render_comparison(self, result: JobMatchResult) -> None:
+        """Render a single CV-vs-offer compatibility report panel."""
+        matching = ", ".join(result.matching_skills) or "None listed"
+        missing = ", ".join(result.missing_skills) or "None"
+        criteria = result.criteria_alignment or "Not specified"
+        summary = Table(show_header=False, box=None)
+        summary.add_row(
+            "[bold cyan]Compatibility[/bold cyan]",
+            f"[bold]{result.score}/100[/bold] ({result.fit_label})",
+        )
+        summary.add_row("[bold cyan]Role[/bold cyan]", result.job.title)
+        summary.add_row("[bold cyan]Company[/bold cyan]", result.job.company)
+        summary.add_row(
+            "[bold cyan]Location / Contract[/bold cyan]",
+            f"{result.job.location} | {result.job.contract_type}",
+        )
+        summary.add_row("[bold cyan]Matching Skills[/bold cyan]", matching)
+        summary.add_row("[bold cyan]Missing Skills[/bold cyan]", missing)
+        summary.add_row("[bold cyan]Criteria Fit[/bold cyan]", criteria)
+        summary.add_row("[bold cyan]Tailored Pitch[/bold cyan]", result.tailored_pitch)
+        self._console.print(
+            Panel(summary, title="CV vs. Job Offer Compatibility Report")
+        )
+
+    def _run_compare(self, args: argparse.Namespace) -> int:
+        """Execute the compare subcommand for one CV against one job offer."""
+        if not (args.offer_url or args.offer_file or args.offer_text):
+            raise ValueError("Provide --offer-url, --offer-file, or --offer-text.")
+
+        settings = self._resolve_settings(args)
+        client = self._llm_client or OpenAICompatibleClient(settings=settings)
+
+        if args.cv is not None:
+            self._console.print(
+                f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
+            )
+            base_profile = CVProfileParser(llm_client=client).parse_pdf(args.cv)
+        else:
+            base_profile = ProfileLoader().load(args.profile)
+
+        profile = self._apply_profile_overrides(base_profile, args)
+        loader = SingleOfferLoader()
+
+        if args.offer_url:
+            self._console.print(
+                f"[dim]Fetching job offer from URL: {args.offer_url}...[/dim]"
+            )
+            offer = loader.load_from_url(
+                args.offer_url,
+                title=args.offer_title,
+                company=args.offer_company,
+                location=args.offer_location,
+                contract_type=args.offer_contract,
+            )
+        elif args.offer_file:
+            offer = loader.load_from_file(
+                args.offer_file,
+                title=args.offer_title,
+                company=args.offer_company,
+                location=args.offer_location,
+                contract_type=args.offer_contract,
+            )
+        else:
+            offer = loader.from_text(
+                args.offer_text,
+                title=args.offer_title or "Provided Job Offer",
+                company=args.offer_company or "Provided Company",
+                location=args.offer_location or "Unspecified",
+                contract_type=args.offer_contract or "Unspecified",
+            )
+
+        self._console.print(
+            f"[dim]Scoring compatibility: {profile.name} vs "
+            f"{offer.title} @ {offer.company}...[/dim]"
+        )
+        result = JobMatchAgent(llm_client=client).evaluate_job(profile, offer)
+        self._render_comparison(result)
+
+        if args.output_json:
+            args.output_json.parent.mkdir(parents=True, exist_ok=True)
+            args.output_json.write_text(
+                json.dumps(result.model_dump(), indent=2),
+                encoding="utf-8",
+            )
+            self._console.print(
+                f"[green]Saved compatibility report to {args.output_json}[/green]"
+            )
+        return 0
+
+    def run(self, argv: Sequence[str] | None = None) -> int:
+        """Parse CLI arguments and execute the requested subcommand."""
+        parser = self.build_parser()
+        raw_args = list(argv) if argv is not None else sys.argv[1:]
+        args = parser.parse_args(raw_args)
+
+        if not args.command:
+            parser.print_help()
+            return 0
+
+        mirror_file: TextIO | None = None
+        if self._injected_console is None:
+            LIVE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            mirror_file = LIVE_LOG_PATH.open("a", encoding="utf-8")
+            mirror_file.write(f"\n$ {self.prog} {' '.join(raw_args)}\n")
+            mirror_file.flush()
+            self._console = Console(
+                file=_TeeStream(sys.stdout, mirror_file),
+                force_terminal=True,
+                width=100,
+            )
+
+        try:
+            if args.command == "config":
+                settings = self._resolve_settings(args)
+                self._render_config(settings)
+                return 0
+            if args.command == "import-cv":
+                return self._run_import_cv(args)
+            if args.command == "compare":
+                return self._run_compare(args)
+            if args.command == "match":
+                return self._run_match(args)
+        except (FileNotFoundError, ValueError, ValidationError, LLMClientError) as exc:
+            self._console.print(f"[bold red]Error:[/bold red] {exc}")
+            return 1
+        finally:
+            if mirror_file is not None:
+                mirror_file.close()
+
+        parser.print_help()
+        return 0
+
+
+def main() -> None:
+    """Console script entrypoint registered in pyproject.toml."""
+    raise SystemExit(JobAgentCLI().run())

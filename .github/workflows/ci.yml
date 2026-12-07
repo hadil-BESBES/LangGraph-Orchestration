@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  repo-tests:
+    name: Repo Tests (DoD, Format, Lint, Secrets)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify required repository files (DoD)
+        run: bash .agents/skills/github-actions-ci/scripts/verify_repo_dod.sh
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python from .python-version
+        run: uv python install
+
+      - name: Sync locked dependencies
+        run: uv sync --locked
+
+      - name: Check formatting (black) and linting (ruff)
+        run: bash .agents/skills/python-quality/scripts/run_quality.sh
+
+      - name: Run repository compliance tests
+        run: uv run pytest -v tests/test_repo.py
+
+      - name: Scan for leaked secrets (betterleaks)
+        run: |
+          curl -fsSL https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_x64.tar.gz | tar -xz -C /tmp betterleaks
+          /tmp/betterleaks git . -v
+
+  unit-tests:
+    name: Unit Tests (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python from .python-version
+        run: uv python install
+
+      - name: Sync locked dependencies
+        run: uv sync --locked
+
+      - name: Run unit tests
+        run: uv run pytest -v --ignore=tests/test_repo.py

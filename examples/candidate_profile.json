@@ -1,0 +1,40 @@
+{
+  "name": "Alex Rivera",
+  "title": "Python & AI Software Engineer",
+  "experience_level": "Junior",
+  "years_experience": 3,
+  "skills": [
+    "Python",
+    "FastAPI",
+    "Pydantic",
+    "OpenAI SDK",
+    "Ollama",
+    "Docker",
+    "Pytest",
+    "Git"
+  ],
+  "interests": [
+    "AI Agents",
+    "Developer Tools",
+    "Open Source",
+    "LLM Evaluation"
+  ],
+  "keywords": [
+    "AI",
+    "LLM",
+    "Agents",
+    "FastAPI",
+    "Backend",
+    "Automation"
+  ],
+  "domains": [
+    "Artificial Intelligence",
+    "SaaS",
+    "Developer Platforms"
+  ],
+  "contract_types": ["CDI", "Full-time"],
+  "preferred_locations": ["Paris", "Remote"],
+  "work_modes": ["Remote", "Hybrid"],
+  "languages": ["English", "French"],
+  "summary": "Backend Python engineer focused on building reliable AI-powered developer tools, REST APIs, and automated test pipelines."
+}
