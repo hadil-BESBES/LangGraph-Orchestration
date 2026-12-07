@@ -20,13 +20,25 @@ class JobMatchAgent:
     """Object-oriented agent that evaluates and ranks jobs for a candidate."""
 
     def __init__(self, llm_client: SupportsJsonCompletion) -> None:
-        """Initialize the agent with an injected OpenAI-compatible LLM client."""
+        """Initialize the agent with an injected OpenAI-compatible LLM client.
+
+        Args:
+            llm_client: Client implementing JSON completion for scoring offers.
+        """
         self._llm_client = llm_client
 
     def build_prompts(
         self, profile: CandidateProfile, job: JobOffer
     ) -> tuple[str, str]:
-        """Construct system and user prompts for structured JSON job evaluation."""
+        """Construct system and user prompts for structured JSON job evaluation.
+
+        Args:
+            profile: Structured candidate profile to evaluate against.
+            job: Target job offer to score.
+
+        Returns:
+            A ``(system_prompt, user_prompt)`` tuple for the LLM client.
+        """
         system_prompt = (
             "You are an expert technical career advisor and recruiter. "
             "Evaluate how well the candidate matches the job offer across technical "
@@ -53,7 +65,18 @@ class JobMatchAgent:
         return system_prompt, user_prompt
 
     def evaluate_job(self, profile: CandidateProfile, job: JobOffer) -> JobMatchResult:
-        """Score a single job offer against the candidate profile."""
+        """Score a single job offer against the candidate profile.
+
+        Args:
+            profile: Candidate profile used as the evaluation baseline.
+            job: Job offer to evaluate.
+
+        Returns:
+            A validated ``JobMatchResult`` with score, skill gaps, and pitch.
+
+        Raises:
+            LLMClientError: If the LLM response violates ``LLMJobEvaluation``.
+        """
         system_prompt, user_prompt = self.build_prompts(profile, job)
         raw_json = self._llm_client.complete_json(system_prompt, user_prompt)
         try:
@@ -79,7 +102,18 @@ class JobMatchAgent:
         min_score: int = 0,
         on_progress: Callable[[int, int, JobOffer], None] | None = None,
     ) -> list[JobMatchResult]:
-        """Evaluate, filter, and rank job offers from highest to lowest score."""
+        """Evaluate, filter, and rank job offers from highest to lowest score.
+
+        Args:
+            profile: Candidate profile used for compatibility scoring.
+            jobs: Sequence of candidate job offers to evaluate.
+            min_score: Minimum score threshold (0-100) required to keep a result.
+            on_progress: Optional callback invoked before each offer evaluation
+                with ``(current_index, total_jobs, job)``.
+
+        Returns:
+            Evaluated ``JobMatchResult`` objects filtered and sorted descending.
+        """
         total = len(jobs)
         evaluated: list[JobMatchResult] = []
         for idx, job in enumerate(jobs, start=1):

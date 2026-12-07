@@ -41,13 +41,28 @@ _CANONICAL_CONTRACTS = {
 
 
 def _canonicalize_contract(raw_value: str) -> str:
-    """Normalize known contract names such as CDI and CDD."""
+    """Normalize known contract names such as CDI and CDD.
+
+    Args:
+        raw_value: Raw contract string extracted from text or LLM output.
+
+    Returns:
+        Canonicalized contract label when recognized, otherwise stripped text.
+    """
     cleaned = raw_value.strip()
     return _CANONICAL_CONTRACTS.get(cleaned.lower(), cleaned)
 
 
 def _merge_unique(existing: list[str], additions: list[str]) -> list[str]:
-    """Merge lists preserving order and deduplicating case-insensitively."""
+    """Merge lists preserving order and deduplicating case-insensitively.
+
+    Args:
+        existing: Primary list whose order takes precedence.
+        additions: Additional items to append if not already present.
+
+    Returns:
+        Deduplicated list of non-empty stripped strings.
+    """
     merged: list[str] = []
     seen: set[str] = set()
     for item in existing + additions:
@@ -63,7 +78,18 @@ class PdfTextExtractor:
     """Extract clean plain text from a candidate's PDF CV."""
 
     def extract_text(self, pdf_path: Path) -> str:
-        """Read all pages from pdf_path and return normalized text."""
+        """Read all pages from pdf_path and return normalized text.
+
+        Args:
+            pdf_path: Filesystem path to the candidate PDF resume.
+
+        Returns:
+            Whitespace-normalized plain text extracted from all pages.
+
+        Raises:
+            FileNotFoundError: If ``pdf_path`` does not point to an existing file.
+            ValueError: If no extractable text is found across the PDF pages.
+        """
         if not pdf_path.is_file():
             raise FileNotFoundError(f"PDF file not found: {pdf_path}")
 
@@ -83,12 +109,24 @@ class CVProfileParser:
         llm_client: SupportsJsonCompletion,
         text_extractor: PdfTextExtractor | None = None,
     ) -> None:
-        """Initialize the parser with an OpenAI-compatible LLM client."""
+        """Initialize the parser with an OpenAI-compatible LLM client.
+
+        Args:
+            llm_client: Client implementing JSON completion for CV extraction.
+            text_extractor: Optional PDF text extractor override for testing.
+        """
         self._llm_client = llm_client
         self._text_extractor = text_extractor or PdfTextExtractor()
 
     def build_prompts(self, cv_text: str) -> tuple[str, str]:
-        """Construct system and user prompts for structured CV extraction."""
+        """Construct system and user prompts for structured CV extraction.
+
+        Args:
+            cv_text: Plain text extracted from the candidate's CV.
+
+        Returns:
+            A ``(system_prompt, user_prompt)`` tuple for the LLM client.
+        """
         system_prompt = (
             "You are an expert technical recruiter and resume parser. "
             "Extract the candidate's information from the CV text and respond ONLY "
@@ -123,7 +161,16 @@ class CVProfileParser:
     def _enrich_contracts_and_keywords(
         cv_text: str, profile: CandidateProfile
     ) -> CandidateProfile:
-        """Detect CDI/CDD contract types deterministically and sync into keywords."""
+        """Detect CDI/CDD contract types deterministically and sync into keywords.
+
+        Args:
+            cv_text: Raw extracted CV text scanned for contract patterns.
+            profile: Initial ``CandidateProfile`` produced by the LLM.
+
+        Returns:
+            Updated ``CandidateProfile`` with normalized contract types and
+            keywords.
+        """
         normalized_llm_contracts = [
             _canonicalize_contract(item) for item in profile.contract_types
         ]
@@ -152,7 +199,18 @@ class CVProfileParser:
         )
 
     def parse_text(self, cv_text: str) -> CandidateProfile:
-        """Convert extracted CV text into a validated CandidateProfile."""
+        """Convert extracted CV text into a validated CandidateProfile.
+
+        Args:
+            cv_text: Plain text extracted from a candidate resume.
+
+        Returns:
+            Enriched and validated ``CandidateProfile`` instance.
+
+        Raises:
+            LLMClientError: If the LLM response fails ``CandidateProfile``
+                schema validation.
+        """
         system_prompt, user_prompt = self.build_prompts(cv_text)
         raw_json = self._llm_client.complete_json(system_prompt, user_prompt)
         try:
@@ -164,12 +222,27 @@ class CVProfileParser:
         return self._enrich_contracts_and_keywords(cv_text, profile)
 
     def parse_pdf(self, pdf_path: Path) -> CandidateProfile:
-        """Extract text from a PDF file and parse it into a CandidateProfile."""
+        """Extract text from a PDF file and parse it into a CandidateProfile.
+
+        Args:
+            pdf_path: Path to the candidate's PDF CV file.
+
+        Returns:
+            Validated and contract-enriched ``CandidateProfile``.
+        """
         cv_text = self._text_extractor.extract_text(pdf_path)
         return self.parse_text(cv_text)
 
     def save_profile_json(self, profile: CandidateProfile, output_path: Path) -> Path:
-        """Persist a validated CandidateProfile as formatted JSON."""
+        """Persist a validated CandidateProfile as formatted JSON.
+
+        Args:
+            profile: Validated ``CandidateProfile`` to serialize.
+            output_path: Destination file path for the JSON output.
+
+        Returns:
+            The written ``output_path``.
+        """
         output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(profile.model_dump(), indent=2, ensure_ascii=False)
         output_path.write_text(f"{payload}\n", encoding="utf-8")

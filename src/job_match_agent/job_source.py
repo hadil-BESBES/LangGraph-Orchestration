@@ -17,13 +17,28 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 
 def _strip_html(raw_html: str) -> str:
-    """Remove HTML tags and collapse redundant whitespace."""
+    """Remove HTML tags and collapse redundant whitespace.
+
+    Args:
+        raw_html: Raw HTML string from a job API payload.
+
+    Returns:
+        Normalized plain-text string.
+    """
     without_tags = _HTML_TAG_RE.sub(" ", raw_html)
     return _WHITESPACE_RE.sub(" ", without_tags).strip()
 
 
 def _profile_relevance_score(offer: JobOffer, profile: CandidateProfile) -> int:
-    """Score how closely a job offer matches candidate criteria and contracts."""
+    """Score how closely a job offer matches candidate criteria and contracts.
+
+    Args:
+        offer: Candidate job offer to score.
+        profile: Candidate profile supplying criteria, skills, and contracts.
+
+    Returns:
+        Integer heuristic recall score combining general and 3x contract hits.
+    """
     general_terms = {
         term.strip().lower()
         for term in (
@@ -62,7 +77,14 @@ class ProfileLoader:
     """Load and validate a candidate profile from a JSON file."""
 
     def load(self, path: Path) -> CandidateProfile:
-        """Read a JSON file and return a validated CandidateProfile."""
+        """Read a JSON file and return a validated CandidateProfile.
+
+        Args:
+            path: Filesystem path to a candidate profile JSON file.
+
+        Returns:
+            Validated ``CandidateProfile`` instance.
+        """
         raw_json = path.read_text(encoding="utf-8")
         return CandidateProfile.model_validate_json(raw_json)
 
@@ -71,7 +93,18 @@ class JsonJobSource:
     """Load and validate job offers from a local JSON file."""
 
     def load_jobs(self, path: Path, limit: int | None = None) -> list[JobOffer]:
-        """Read a JSON array of job offers and return validated JobOffer models."""
+        """Read a JSON array of job offers and return validated JobOffer models.
+
+        Args:
+            path: Filesystem path to a JSON file containing a list of job offers.
+            limit: Optional maximum number of offers to return.
+
+        Returns:
+            List of validated ``JobOffer`` models.
+
+        Raises:
+            ValueError: If the JSON root element is not a list.
+        """
         payload = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(payload, list):
             raise ValueError("Job JSON file must contain a top-level list of offers.")
@@ -82,7 +115,13 @@ class JsonJobSource:
 
 
 class BaseJobSource(ABC):
-    """Abstract base class for free no-key public job API sources."""
+    """Abstract base class for free no-key public job API sources.
+
+    Attributes:
+        source_name (str): Canonical lowercase identifier for the job board.
+        default_api_url (str): Default public API endpoint URL.
+        api_url (str): Active endpoint URL used for fetching postings.
+    """
 
     source_name: str = "unknown"
     default_api_url: str = ""
@@ -92,12 +131,25 @@ class BaseJobSource(ABC):
         http_client: httpx.Client | None = None,
         api_url: str | None = None,
     ) -> None:
-        """Initialize the fetcher with an optional injected httpx.Client."""
+        """Initialize the fetcher with an optional injected httpx.Client.
+
+        Args:
+            http_client: Optional pre-configured ``httpx.Client`` instance.
+            api_url: Optional endpoint URL overriding ``default_api_url``.
+        """
         self._http_client = http_client
         self.api_url = api_url or self.default_api_url
 
     def _get_json(self, url: str, params: dict[str, str] | None = None) -> object:
-        """Execute an HTTP GET request and return parsed JSON."""
+        """Execute an HTTP GET request and return parsed JSON.
+
+        Args:
+            url: Target HTTP endpoint URL.
+            params: Optional query string parameters.
+
+        Returns:
+            Parsed JSON response payload.
+        """
         owns_client = self._http_client is None
         client = self._http_client or httpx.Client(
             timeout=15.0,
@@ -119,7 +171,17 @@ class BaseJobSource(ABC):
         profile: CandidateProfile | None,
         limit: int,
     ) -> list[JobOffer]:
-        """Filter offers by keyword, pre-rank by profile relevance, and slice."""
+        """Filter offers by keyword, pre-rank by profile relevance, and slice.
+
+        Args:
+            offers: Normalized ``JobOffer`` list from a source feed.
+            keyword: Optional substring filter across offer fields.
+            profile: Optional candidate profile used for relevance sorting.
+            limit: Maximum number of offers to return.
+
+        Returns:
+            Filtered and ranked ``JobOffer`` list truncated to ``limit``.
+        """
         filtered = offers
         if keyword and keyword.strip():
             query = keyword.strip().lower()
@@ -154,7 +216,16 @@ class BaseJobSource(ABC):
         profile: CandidateProfile | None = None,
         limit: int = 5,
     ) -> list[JobOffer]:
-        """Fetch, normalize, filter, and pre-rank job offers."""
+        """Fetch, normalize, filter, and pre-rank job offers.
+
+        Args:
+            keyword: Optional search keyword filter.
+            profile: Optional candidate profile for relevance pre-ranking.
+            limit: Maximum number of offers to return.
+
+        Returns:
+            List of normalized and pre-ranked ``JobOffer`` models.
+        """
 
 
 class ArbeitnowJobSource(BaseJobSource):
@@ -169,7 +240,16 @@ class ArbeitnowJobSource(BaseJobSource):
         profile: CandidateProfile | None = None,
         limit: int = 5,
     ) -> list[JobOffer]:
-        """Fetch and validate job offers from Arbeitnow."""
+        """Fetch and validate job offers from Arbeitnow.
+
+        Args:
+            keyword: Optional search keyword filter.
+            profile: Optional candidate profile for relevance pre-ranking.
+            limit: Maximum number of offers to return.
+
+        Returns:
+            List of validated ``JobOffer`` postings from Arbeitnow.
+        """
         payload = self._get_json(self.api_url)
         items = payload.get("data", []) if isinstance(payload, dict) else []
         if not isinstance(items, list):
@@ -226,7 +306,16 @@ class RemotiveJobSource(BaseJobSource):
         profile: CandidateProfile | None = None,
         limit: int = 5,
     ) -> list[JobOffer]:
-        """Fetch and validate job offers from Remotive."""
+        """Fetch and validate job offers from Remotive.
+
+        Args:
+            keyword: Optional search keyword sent to the Remotive search query.
+            profile: Optional candidate profile for relevance pre-ranking.
+            limit: Maximum number of offers to return.
+
+        Returns:
+            List of validated ``JobOffer`` postings from Remotive.
+        """
         params = {"search": keyword.strip()} if keyword and keyword.strip() else None
         payload = self._get_json(self.api_url, params=params)
         items = payload.get("jobs", []) if isinstance(payload, dict) else []
@@ -275,7 +364,16 @@ class JobicyJobSource(BaseJobSource):
         profile: CandidateProfile | None = None,
         limit: int = 5,
     ) -> list[JobOffer]:
-        """Fetch and validate job offers from Jobicy."""
+        """Fetch and validate job offers from Jobicy.
+
+        Args:
+            keyword: Optional search keyword filter.
+            profile: Optional candidate profile for relevance pre-ranking.
+            limit: Maximum number of offers to return.
+
+        Returns:
+            List of validated ``JobOffer`` postings from Jobicy.
+        """
         payload = self._get_json(self.api_url, params={"count": "50"})
         items = payload.get("jobs", []) if isinstance(payload, dict) else []
         if not isinstance(items, list):
@@ -336,7 +434,16 @@ class HimalayasJobSource(BaseJobSource):
         profile: CandidateProfile | None = None,
         limit: int = 5,
     ) -> list[JobOffer]:
-        """Fetch and validate job offers from Himalayas."""
+        """Fetch and validate job offers from Himalayas.
+
+        Args:
+            keyword: Optional search keyword filter.
+            profile: Optional candidate profile for relevance pre-ranking.
+            limit: Maximum number of offers to return.
+
+        Returns:
+            List of validated ``JobOffer`` postings from Himalayas.
+        """
         payload = self._get_json(self.api_url, params={"limit": "50"})
         items = payload.get("jobs", []) if isinstance(payload, dict) else []
         if not isinstance(items, list):
@@ -400,7 +507,16 @@ class RemoteOKJobSource(BaseJobSource):
         profile: CandidateProfile | None = None,
         limit: int = 5,
     ) -> list[JobOffer]:
-        """Fetch and validate job offers from RemoteOK."""
+        """Fetch and validate job offers from RemoteOK.
+
+        Args:
+            keyword: Optional search keyword filter.
+            profile: Optional candidate profile for relevance pre-ranking.
+            limit: Maximum number of offers to return.
+
+        Returns:
+            List of validated ``JobOffer`` postings from RemoteOK.
+        """
         payload = self._get_json(self.api_url)
         if not isinstance(payload, list):
             return []
@@ -436,7 +552,13 @@ class RemoteOKJobSource(BaseJobSource):
 
 
 class MultiSourceJobAggregator:
-    """Aggregate, deduplicate, and pre-rank jobs across multiple free public APIs."""
+    """Aggregate, deduplicate, and pre-rank jobs across multiple free public APIs.
+
+    Attributes:
+        sources (list[BaseJobSource]): Configured job source instances to query.
+        last_errors (list[str]): Error messages recorded during the last fetch.
+        last_source_counts (dict[str, int]): Offer counts per source from last run.
+    """
 
     SOURCE_REGISTRY: dict[str, type[BaseJobSource]] = {
         "arbeitnow": ArbeitnowJobSource,
@@ -447,7 +569,12 @@ class MultiSourceJobAggregator:
     }
 
     def __init__(self, sources: Sequence[BaseJobSource] | None = None) -> None:
-        """Initialize the aggregator with all 5 free sources or a custom subset."""
+        """Initialize the aggregator with all 5 free sources or a custom subset.
+
+        Args:
+            sources: Optional sequence of ``BaseJobSource`` instances. Defaults to
+                all sources registered in ``SOURCE_REGISTRY``.
+        """
         self.sources: list[BaseJobSource] = (
             list(sources)
             if sources is not None
@@ -458,7 +585,17 @@ class MultiSourceJobAggregator:
 
     @classmethod
     def from_names(cls, names: Sequence[str] | None = None) -> MultiSourceJobAggregator:
-        """Construct an aggregator from source names (or ['all'])."""
+        """Construct an aggregator from source names (or ['all']).
+
+        Args:
+            names: Sequence of source names from ``SOURCE_REGISTRY`` or ``["all"]``.
+
+        Returns:
+            A configured ``MultiSourceJobAggregator`` instance.
+
+        Raises:
+            ValueError: If any requested source name is not in ``SOURCE_REGISTRY``.
+        """
         if not names or [n.strip().lower() for n in names] == ["all"]:
             return cls()
 
@@ -483,7 +620,16 @@ class MultiSourceJobAggregator:
         profile: CandidateProfile | None = None,
         limit: int = 5,
     ) -> list[JobOffer]:
-        """Fetch from all configured sources, deduplicate, rank, and slice."""
+        """Fetch from all configured sources, deduplicate, rank, and slice.
+
+        Args:
+            keyword: Optional search keyword filter passed to each source.
+            profile: Optional candidate profile for relevance pre-ranking.
+            limit: Maximum number of deduplicated offers to return.
+
+        Returns:
+            Combined, deduplicated, and pre-ranked ``JobOffer`` list.
+        """
         self.last_errors = []
         self.last_source_counts = {}
 
