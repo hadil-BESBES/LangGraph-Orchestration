@@ -212,6 +212,27 @@ class JobMatchChatAgent:
             thread_id=thread_id,
         )
 
+    def build_greeting(self) -> str:
+        """Build the startup greeting listing all available tool capabilities.
+
+        Returns:
+            Formatted greeting introducing the agent, its tools, and a prompt.
+        """
+        by_name = {
+            descriptor.name: descriptor.description for descriptor in TOOL_CATALOG
+        }
+        capabilities = [
+            f"- {tool.name}: {by_name.get(tool.name) or tool.description.strip()}"
+            for tool in self.tools
+        ]
+        lines = [
+            "Hello! How can I help you today? I can:",
+            *capabilities,
+            "",
+            "Where do you want to start?",
+        ]
+        return "\n".join(lines)
+
     def render_mermaid(self) -> str:
         """Render the conversational ``ToolNode`` graph as a Mermaid flowchart.
 

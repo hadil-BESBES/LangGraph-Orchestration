@@ -943,12 +943,12 @@ class JobAgentCLI:
             llm_client=client,
             chat_model=self._chat_model,
         )
+        greeting = chat_agent.build_greeting()
         self._console.print(
             Panel(
-                f"Model: [bold]{settings.model}[/bold] | "
-                f"Thread: [bold]{args.thread_id}[/bold]\n"
-                "Ask to search offers, import a CV, match/compare jobs, or type "
-                "'exit' to quit.",
+                f"[dim]Model: {settings.model} | Thread: {args.thread_id} "
+                "(type 'exit' to quit)[/dim]\n\n"
+                f"{greeting}",
                 title="LangGraph Interactive Agent Chat",
             )
         )

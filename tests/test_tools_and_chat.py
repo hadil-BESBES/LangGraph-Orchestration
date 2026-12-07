@@ -193,6 +193,12 @@ def test_chat_agent_executes_tool_node_loop_and_keeps_memory() -> None:
     assert "Found 1 local job offer" in turn1.reply
     assert turn1.thread_id == "thread-1"
 
+    greeting = agent.build_greeting()
+    assert "Hello! How can I help you today? I can:" in greeting
+    for descriptor in TOOL_CATALOG:
+        assert descriptor.name in greeting
+    assert "Where do you want to start?" in greeting
+
     turn2 = agent.chat("How many messages so far?", thread_id="thread-1")
     assert turn2.tool_calls_made == []
     assert len(recorded_histories[-1]) > len(recorded_histories[0])
@@ -245,4 +251,7 @@ def test_cli_tools_graph_chat_and_interactive_chat(
     inputs = iter(["Hi agent", "exit"])
     monkeypatch.setattr(cli, "_read_chat_input", lambda: next(inputs))
     assert cli.run(["chat", "--thread-id", "cli-chat-1"]) == 0
-    assert "Hello from chat agent!" in console.export_text()
+    rendered = console.export_text()
+    assert "Hello! How can I help you today? I can:" in rendered
+    assert "Where do you want to start?" in rendered
+    assert "Hello from chat agent!" in rendered
