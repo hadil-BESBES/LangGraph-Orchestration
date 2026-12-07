@@ -195,8 +195,15 @@ def test_chat_agent_executes_tool_node_loop_and_keeps_memory() -> None:
 
     greeting = agent.build_greeting()
     assert "Hello! How can I help you today? I can:" in greeting
-    for descriptor in TOOL_CATALOG:
-        assert descriptor.name in greeting
+    for expected_line in (
+        "- List available job sources",
+        "- Search job offers from available sources",
+        "- Parse your CV PDF into a validated CandidateProfile",
+        "- Match and rank jobs",
+        "- Compare your CV to an offer",
+        "- Show the workflow diagram",
+    ):
+        assert expected_line in greeting
     assert "Where do you want to start?" in greeting
 
     turn2 = agent.chat("How many messages so far?", thread_id="thread-1")

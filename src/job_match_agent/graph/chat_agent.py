@@ -22,6 +22,15 @@ from job_match_agent.llm_client import (
 )
 from job_match_agent.models import ChatTurnResult, LLMSettings
 
+_FRIENDLY_TOOL_LABELS: dict[str, str] = {
+    "list_job_sources": "List available job sources",
+    "search_job_offers": "Search job offers from available sources",
+    "import_cv_profile": "Parse your CV PDF into a validated CandidateProfile",
+    "match_and_rank_jobs": "Match and rank jobs",
+    "compare_cv_to_offer": "Compare your CV to an offer",
+    "get_workflow_diagram": "Show the workflow diagram",
+}
+
 _SYSTEM_PROMPT = (
     "You are an interactive AI job-search assistant powered by a LangGraph "
     "orchestration engine. Use the available tools whenever the user asks to list "
@@ -221,10 +230,14 @@ class JobMatchChatAgent:
         by_name = {
             descriptor.name: descriptor.description for descriptor in TOOL_CATALOG
         }
-        capabilities = [
-            f"- {tool.name}: {by_name.get(tool.name) or tool.description.strip()}"
-            for tool in self.tools
-        ]
+        capabilities: list[str] = []
+        for tool in self.tools:
+            label = (
+                _FRIENDLY_TOOL_LABELS.get(tool.name)
+                or by_name.get(tool.name)
+                or tool.description.strip()
+            )
+            capabilities.append(f"- {label}")
         lines = [
             "Hello! How can I help you today? I can:",
             *capabilities,
