@@ -228,3 +228,31 @@ class JobMatchResult(BaseModel):
         if self.score >= 50:
             return "Moderate Match"
         return "Low Match"
+
+
+class ToolDescriptor(BaseModel):
+    """Metadata describing a single LangGraph or MCP agent capability.
+
+    Attributes:
+        name (str): Unique tool identifier.
+        description (str): Concise summary of the tool's inputs and purpose.
+        uses_llm (bool): Whether invoking the tool triggers an LLM call.
+    """
+
+    name: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    uses_llm: bool = Field(default=False)
+
+
+class ChatTurnResult(BaseModel):
+    """Structured result of one conversational turn with ``JobMatchChatAgent``.
+
+    Attributes:
+        reply (str): Final assistant message returned to the user.
+        tool_calls_made (list[str]): Ordered names of tools invoked during the turn.
+        thread_id (str): Checkpoint thread identifier for multi-turn memory.
+    """
+
+    reply: str
+    tool_calls_made: list[str] = Field(default_factory=list)
+    thread_id: str = Field(default="default", min_length=1)

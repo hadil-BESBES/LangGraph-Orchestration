@@ -7,7 +7,7 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from pydantic import ValidationError
 from rich.console import Console
@@ -16,7 +16,11 @@ from rich.table import Table
 
 from job_match_agent import __version__
 from job_match_agent.cv_parser import CVProfileParser
-from job_match_agent.graph import JobMatchOrchestrator
+from job_match_agent.graph import (
+    TOOL_CATALOG,
+    JobMatchChatAgent,
+    JobMatchOrchestrator,
+)
 from job_match_agent.llm_client import (
     LangChainOpenAIClient,
     LLMClientError,
@@ -85,6 +89,7 @@ class JobAgentCLI:
         prog: str = "job-agent",
         llm_client: SupportsJsonCompletion | None = None,
         console: Console | None = None,
+        chat_model: Any = None,
     ) -> None:
         """Initialize the CLI runner with optional injected client and console.
 
@@ -92,11 +97,13 @@ class JobAgentCLI:
             prog: Program name shown in help and usage output.
             llm_client: Optional injected LLM client for offline testing.
             console: Optional Rich ``Console`` instance for capturing output.
+            chat_model: Optional LangChain ``BaseChatModel`` for chat testing.
         """
         self.prog = prog
         self._llm_client = llm_client
         self._injected_console = console
         self._console = console or Console()
+        self._chat_model = chat_model
 
     def build_parser(self) -> argparse.ArgumentParser:
         """Build and return the argument parser with subcommands.
@@ -290,11 +297,33 @@ class JobAgentCLI:
             help="Render the evaluation/self-critique worker subgraph instead.",
         )
         graph_parser.add_argument(
+            "--chat",
+            action="store_true",
+            help="Render the interactive ToolNode chat agent graph instead.",
+        )
+        graph_parser.add_argument(
             "--output",
             type=Path,
             default=None,
             help="Optional file path to save the Mermaid diagram.",
         )
+
+        subparsers.add_parser(
+            "tools",
+            help="List all registered LangGraph @tool capabilities and LLM usage.",
+        )
+
+        chat_parser = subparsers.add_parser(
+            "chat",
+            help="Start an interactive conversational session with the agent.",
+        )
+        chat_parser.add_argument(
+            "--thread-id",
+            type=str,
+            default="chat-default",
+            help="Checkpoint thread ID preserving multi-turn chat memory.",
+        )
+        self._add_llm_override_args(chat_parser)
 
         return parser
 
@@ -849,8 +878,16 @@ class JobAgentCLI:
             Process exit code (``0`` on success).
         """
         client = self._llm_client or LangChainOpenAIClient(settings=LLMSettings())
-        orchestrator = JobMatchOrchestrator(llm_client=client)
-        mermaid = orchestrator.render_mermaid(include_worker=args.subgraph)
+        if getattr(args, "chat", False):
+            chat_agent = JobMatchChatAgent(
+                settings=LLMSettings(),
+                llm_client=client,
+                chat_model=self._chat_model,
+            )
+            mermaid = chat_agent.render_mermaid()
+        else:
+            orchestrator = JobMatchOrchestrator(llm_client=client)
+            mermaid = orchestrator.render_mermaid(include_worker=args.subgraph)
         self._console.print(mermaid)
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -858,6 +895,74 @@ class JobAgentCLI:
             self._console.print(
                 f"[green]Saved Mermaid diagram to {args.output}[/green]"
             )
+        return 0
+
+    def _run_tools(self) -> int:
+        """Display all registered LangGraph @tool capabilities in a Rich table.
+
+        Returns:
+            Process exit code (``0`` on success).
+        """
+        table = Table(title="Available LangGraph Agent Tools (@tool)")
+        table.add_column("Tool", style="bold cyan")
+        table.add_column("LLM Call", justify="center")
+        table.add_column("Description")
+        for descriptor in TOOL_CATALOG:
+            table.add_row(
+                descriptor.name,
+                "Yes" if descriptor.uses_llm else "No",
+                descriptor.description,
+            )
+        self._console.print(table)
+        return 0
+
+    def _read_chat_input(self) -> str:
+        """Read one line of user input during interactive chat mode.
+
+        Returns:
+            Stripped user input string, or ``"exit"`` on EOF/interrupt.
+        """
+        try:
+            return input("You > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return "exit"
+
+    def _run_chat(self, args: argparse.Namespace) -> int:
+        """Run an interactive multi-turn chat loop backed by ``JobMatchChatAgent``.
+
+        Args:
+            args: Parsed CLI arguments for ``chat``.
+
+        Returns:
+            Process exit code (``0`` on success).
+        """
+        settings = self._resolve_settings(args)
+        client = self._llm_client or LangChainOpenAIClient(settings=settings)
+        chat_agent = JobMatchChatAgent(
+            settings=settings,
+            llm_client=client,
+            chat_model=self._chat_model,
+        )
+        self._console.print(
+            Panel(
+                f"Model: [bold]{settings.model}[/bold] | "
+                f"Thread: [bold]{args.thread_id}[/bold]\n"
+                "Ask to search offers, import a CV, match/compare jobs, or type "
+                "'exit' to quit.",
+                title="LangGraph Interactive Agent Chat",
+            )
+        )
+        while True:
+            user_input = self._read_chat_input()
+            if not user_input or user_input.lower() in {"exit", "quit"}:
+                self._console.print("[dim]Ending chat session.[/dim]")
+                break
+            turn = chat_agent.chat(user_input, thread_id=args.thread_id)
+            tools_label = (
+                ", ".join(turn.tool_calls_made) if turn.tool_calls_made else "none"
+            )
+            self._console.print(f"[dim]Tools invoked: {tools_label}[/dim]")
+            self._console.print(Panel(turn.reply or "(no response)", title="Agent"))
         return 0
 
     def run(self, argv: Sequence[str] | None = None) -> int:
@@ -902,6 +1007,10 @@ class JobAgentCLI:
                 return self._run_match(args)
             if args.command == "graph":
                 return self._run_graph(args)
+            if args.command == "tools":
+                return self._run_tools()
+            if args.command == "chat":
+                return self._run_chat(args)
         except (FileNotFoundError, ValueError, ValidationError, LLMClientError) as exc:
             self._console.print(f"[bold red]Error:[/bold red] {exc}")
             return 1
