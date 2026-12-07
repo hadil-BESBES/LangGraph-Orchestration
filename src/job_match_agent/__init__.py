@@ -1,6 +1,7 @@
 """AI-powered candidate-to-job matching assistant."""
 
 from job_match_agent.cv_parser import CVProfileParser, PdfTextExtractor
+from job_match_agent.graph import JobMatchOrchestrator
 from job_match_agent.job_source import (
     ArbeitnowJobSource,
     BaseJobSource,
@@ -12,10 +13,11 @@ from job_match_agent.job_source import (
     RemoteOKJobSource,
     RemotiveJobSource,
 )
-from job_match_agent.llm_client import OpenAICompatibleClient
+from job_match_agent.llm_client import LangChainOpenAIClient, OpenAICompatibleClient
 from job_match_agent.matcher import JobMatchAgent
 from job_match_agent.models import (
     CandidateProfile,
+    CritiqueVerdict,
     JobMatchResult,
     JobOffer,
     LLMSettings,
@@ -28,14 +30,17 @@ __all__ = [
     "BaseJobSource",
     "CVProfileParser",
     "CandidateProfile",
+    "CritiqueVerdict",
     "HimalayasJobSource",
     "JobAgent",
     "JobMatchAgent",
+    "JobMatchOrchestrator",
     "JobMatchResult",
     "JobOffer",
     "JobicyJobSource",
     "JsonJobSource",
     "LLMSettings",
+    "LangChainOpenAIClient",
     "MultiSourceJobAggregator",
     "OpenAICompatibleClient",
     "PdfTextExtractor",

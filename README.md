@@ -7,6 +7,7 @@
   <p><b>Tailored AI Job Search & Candidate Profile Matching System</b></p>
 
   [![Python](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
+  [![LangGraph](https://img.shields.io/badge/LangGraph-Orchestrated-1C3C3C?style=flat&logo=langchain)](https://langchain-ai.github.io/langgraph/)
   [![OpenAI Compatible](https://img.shields.io/badge/OpenAI-Compatible-412991?style=flat&logo=openai)](https://platform.openai.com/)
   [![Ollama](https://img.shields.io/badge/Ollama-Local%20AI-black?style=flat&logo=ollama)](https://ollama.com/)
   [![Pydantic](https://img.shields.io/badge/Pydantic-v2-E92063?style=flat&logo=pydantic)](https://docs.pydantic.dev/)
@@ -16,14 +17,17 @@
 
 <br/>
 
-`job-match-agent` is an end-to-end AI job-hunting assistant built to parse candidate profiles and match, score, and rank job offers with precision. It uses a **two-stage matching funnel** (fast multi-criteria & contract-weighted recall followed by constrained LLM evaluation) to surface the strongest opportunities and draft tailored application pitches.
+`job-match-agent` is an end-to-end **LangGraph-orchestrated** AI job-hunting assistant built to parse candidate profiles and match, self-critique, score, and rank job offers with precision. It combines **parallel `Send` fan-out**, a **self-critique/retry subgraph**, and optional **human-in-the-loop (HITL) checkpointing** (`InMemorySaver` + `interrupt()`) to surface the strongest opportunities and draft tailored application pitches.
 
-Whether you pass a structured JSON profile or drop in a raw `cv.pdf`, it runs seamlessly against **100% local models** (via Ollama) and **Bring-Your-Own-Key (BYOK) cloud providers** (OpenAI, Groq, OpenRouter, Mistral) through a single OpenAI-compatible client.
+Whether you pass a structured JSON profile or drop in a raw `cv.pdf`, it runs seamlessly against **100% local models** (via Ollama) and **Bring-Your-Own-Key (BYOK) cloud providers** (OpenAI, Groq, OpenRouter, Mistral) through `LangChainOpenAIClient` (`ChatOpenAI` with Ollama-safe JSON fallback).
 
 ## Key Features
 
+- **Stateful LangGraph Orchestration:** Coordinates `ingest_profile`, mode-based routing (`acquire_jobs` vs `load_single_offer`), `human_review_gate`, parallel `Send` worker fan-out, and `rank_and_filter` inside a compiled `StateGraph`.
+- **Self-Critique & Retry Subgraph:** Each worker executes `evaluate_offer -> critique_evaluation` and loops back with actionable revision feedback (up to `--max-retries`) on JSON/schema errors or skill/score inconsistencies.
+- **Human-in-the-Loop Checkpointing:** Compile with `InMemorySaver` and run with `--interactive` to pause at `human_review_gate`, inspect candidate offers, choose which jobs to evaluate, and resume via `Command(resume=...)`.
 - **Two-Stage Matching Funnel:** Stage 1 aggregates and pre-ranks live job feeds from **5 free zero-API-key boards** (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`) across skills, domains, locations, and `3x`-weighted contract types (`CDI`, `CDD`); Stage 2 runs constrained LLM scoring (`0–100`) with skill-gap analysis and tailored pitches.
-- **Dual AI Protocol (Local & BYOK):** Standard `openai` SDK driven strictly by environment variables (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`), supporting local Ollama (`http://localhost:11434/v1`) and cloud BYOK endpoints simultaneously.
+- **Dual AI Protocol (Local & BYOK via `ChatOpenAI`):** Driven strictly by environment variables (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`) with automatic fallback from `with_structured_output(..., method="json_mode")` to raw `invoke()` + `extract_json_object()`.
 - **PDF CV Ingestion (`pypdf` + Deterministic Enrichment):** Extracts raw text from any `cv.pdf`, structures candidate metadata via LLM, and deterministically captures sought contract types (`CDI`, `CDD`, `Stage`, `Alternance`, `Freelance`, `Full-time`) as high-priority search keywords.
 - **Multi-Criteria Precision Matching:** Evaluates alignment across technical skills, target domains (`AI`, `SaaS`, `FinTech`), contract types, seniority level (*niveau*), work modes (`Remote`, `Hybrid`, `On-site`), preferred locations, and career interests.
 - **Constrained JSON Generation & Fallback:** Uses low-variance sampling (`temperature=0.2`) and `response_format={"type": "json_object"}` with automatic retry fallback for strict minimal OpenAI-compatible proxies.
@@ -35,20 +39,23 @@ Whether you pass a structured JSON profile or drop in a raw `cv.pdf`, it runs se
 ## Architecture Pipeline
 
 ```mermaid
-flowchart LR
-    A["Ingest CV / Profile (JSON or cv.pdf)"] --> C["Stage 1: Criteria & Contract Recall"]
-    B["5 Free Job APIs / Local JSON"] --> C
-    C --> D["Stage 2: Constrained LLM Scoring (Ollama / BYOK)"]
-    D --> E["Pydantic v2 Schema Verification"]
-    E --> F["Ranked Rich CLI & JSON Output"]
+flowchart TD
+    START([START]) --> INGEST["ingest_profile<br/>(CV PDF or JSON + Overrides)"]
+    INGEST -->|match| ACQUIRE["acquire_jobs<br/>(5 Free APIs or Local JSON)"]
+    INGEST -->|compare| SINGLE["load_single_offer<br/>(URL / File / Text)"]
+    ACQUIRE --> GATE["human_review_gate<br/>(Optional HITL interrupt)"]
+    SINGLE --> GATE
+    GATE -->|Send fan-out| WORKER["evaluate_worker<br/>(evaluate_offer <-> critique_evaluation)"]
+    GATE -->|no jobs| RANK["rank_and_filter<br/>(min_score + Sort)"]
+    WORKER -->|operator.add reducer| RANK
+    RANK --> END([END])
 ```
 
-1. **Ingest and Enrich Profile:** Parses `CandidateProfile` from JSON or extracts raw PDF pages via `pypdf`, normalizing sought contracts (`CDI`, `CDD`) and promoting them into active search keywords.
-2. **Acquire Job Corpus:** Loads offline benchmark listings (`JsonJobSource`) or aggregates live public postings across **5 free APIs** (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`) via `MultiSourceJobAggregator`, stripping HTML noise and deduplicating `(title, company)`.
-3. **Stage 1 - Criteria Recall:** Scores and sorts raw feed candidates locally across skills, domains, locations, interests, and `3x`-weighted contract matches to isolate top candidates.
-4. **Stage 2 - Precision LLM Evaluation:** Sends structured prompts to the OpenAI-compatible endpoint (`Ollama` or `BYOK`) using JSON mode (`temperature=0.2`) to compute a `0–100` score, skill gaps, criteria alignment, and a tailored pitch.
-5. **Schema Verification:** Validates every model response against `LLMJobEvaluation` (`Pydantic` v2), rejecting malformed payloads or out-of-range scores before presentation.
-6. **Rank and Stream Output:** Sorts matches from highest to lowest fit, renders Rich terminal tables/panels (mirrored to `.cache/live_terminal.log`), and optionally exports structured JSON.
+1. **Ingest and Enrich Profile (`ingest_profile`):** Parses `CandidateProfile` from JSON or extracts raw PDF pages via `pypdf`, normalizing sought contracts (`CDI`, `CDD`) and promoting them into active search keywords.
+2. **Acquire Job Corpus (`acquire_jobs` / `load_single_offer`):** Loads offline benchmark listings (`JsonJobSource`), aggregates live postings across **5 free APIs** via `MultiSourceJobAggregator`, or parses a single external posting (`SingleOfferLoader`).
+3. **Human Review Gate (`human_review_gate`):** Passes through all candidate offers by default, or pauses via LangGraph `interrupt()` when `--interactive` is enabled so you select specific jobs to evaluate.
+4. **Parallel Fan-Out & Self-Critique (`evaluate_worker`):** Dispatches selected jobs via LangGraph `Send` into a retry-capable worker subgraph (`evaluate_offer` -> `critique_evaluation`) backed by `LangChainOpenAIClient` (`ChatOpenAI`) and `EvaluationCritic`.
+5. **Reduce, Filter, and Render (`rank_and_filter`):** Aggregates results via `operator.add`, filters by `--min-score`, sorts descending, renders Rich tables/panels (mirrored to `.cache/live_terminal.log`), and optionally exports JSON.
 
 ## Quick Start
 
@@ -92,12 +99,16 @@ Inspect active settings, extract structured profiles from PDF CVs, or run multi-
 | `uv run job-agent config` | Displays resolved `LLM_BASE_URL`, masked `LLM_API_KEY`, `LLM_MODEL`, and `temperature`. |
 | `uv run job-agent import-cv` | Extracts text from a `--pdf` CV, parses `CDI`/`CDD` & skills via LLM, and writes a gitignored JSON profile. |
 | `uv run job-agent compare` | Scores compatibility between a CV (`--cv` or `--profile`) and one offer (`--offer-url`, `--offer-file`, or `--offer-text`). |
-| `uv run job-agent match` | Scores, explains, and ranks local (`--jobs`) or live (`--live`) offers against a JSON profile or `--cv` PDF. |
+| `uv run job-agent match` | Runs the LangGraph orchestration pipeline to score, critique, and rank local (`--jobs`) or live (`--live`) offers. |
+| `uv run job-agent graph` | Prints or exports (`--output`) the compiled LangGraph Mermaid diagram (`--subgraph` for the worker loop). |
 
-**Precision Override Flags**
+**Precision & Orchestration Flags**
 
 | Flag | Description |
 |---|---|
+| `--interactive` | Pause at the HITL review gate to pick which candidate jobs to evaluate before fan-out. |
+| `--max-retries <n>` | Maximum self-critique / JSON repair retry attempts per job offer (default: `2`). |
+| `--thread-id <id>` | Checkpoint thread identifier for stateful `InMemorySaver` runs (default: `default`). |
 | `--cv <path>` | Match directly from a PDF CV instead of a JSON `--profile`. |
 | `--live` | Fetch live job postings across free public APIs and pre-rank by profile relevance. |
 | `--sources <csv>` | Select APIs for `--live`: `all`, `arbeitnow`, `remotive`, `jobicy`, `himalayas`, `remoteok`. |

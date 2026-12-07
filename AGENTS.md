@@ -4,13 +4,13 @@
 
 `job-match-agent` is a Python CLI AI assistant that analyzes a candidate's profile and matches, scores, and ranks tailored job offers (`Agent IA assistant recherche d'emploi sur mesure selon profil candidat`).
 
-- **AI Compatibility (Local & BYOK)**: All LLM calls MUST use the OpenAI-compatible protocol via the `openai` Python SDK so the tool works seamlessly with both local servers (e.g., Ollama at `http://localhost:11434/v1`) and Bring-Your-Own-Key (BYOK) cloud providers (OpenAI, Groq, OpenRouter, Mistral, etc.).
+- **AI Compatibility (Local & BYOK)**: All LLM calls MUST use the OpenAI-compatible protocol (`LangChainOpenAIClient` via `langchain-openai` `ChatOpenAI`, or `OpenAICompatibleClient` via the `openai` SDK) so the tool works seamlessly with both local servers (e.g., Ollama at `http://localhost:11434/v1`) and Bring-Your-Own-Key (BYOK) cloud providers (OpenAI, Groq, OpenRouter, Mistral, etc.).
 - **Configuration via Environment Variables**: Read AI connection settings from environment variables (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`), never from hardcoded values.
 
 ## Python & Architecture Standards
 
 - **Package & Environment Management (`uv`)**: Always manage dependencies, virtual environments, and command execution with `uv` (`uv sync`, `uv add`, `uv run ...`). Never invoke global `pip`.
-- **Package Layout (`pyproject.toml`)**: Use a `src/job_match_agent/` installable package layout with CLI entrypoints defined under `[project.scripts]` in `pyproject.toml`.
+- **Package Layout (`pyproject.toml`)**: Use a `src/job_match_agent/` installable package layout with LangGraph orchestration modules under `src/job_match_agent/graph/` and CLI entrypoints defined under `[project.scripts]` in `pyproject.toml`.
 - **Object-Oriented Design (OOP)**: Organize domain logic into clean, cohesive classes with single responsibilities, type annotations, and constructor dependency injection so external services (LLM clients, job fetchers) can be swapped or mocked.
 - **Data Validation (`pydantic`)**: Use `pydantic` v2 (`BaseModel`, `Field`, `ConfigDict`) for all structured data boundaries (candidate profiles, job offers, match results, and runtime configuration). Never pass raw untyped dicts across module boundaries.
 - **Code Formatting & Linting**: Format all Python code with `black` (line length `88`) and lint with `ruff` (`uv run black .` and `uv run ruff check .`). All `src/` modules must use PEP 484 type annotations and Google-style docstrings (`Args:`, `Returns:`, `Attributes:`, `Raises:`, omitting `self`/`cls` in `Args:`) enforced by `ruff` (`D` + `DOC`, Google convention) as documented in the `python-quality` skill.
@@ -31,4 +31,5 @@ Activate the corresponding skill in `.agents/skills/` (or `~/.gemini/config/skil
 - **Python `uv` & `pyproject.toml` packaging**: `python-uv-packaging`
 - **Python `black` formatting & `ruff` linting**: `python-quality`
 - **Python OOP, Pydantic v2 & `pytest` testing**: `python-oop-testing`
+- **LangGraph state, routing & HITL orchestration**: `langgraph-orchestration`
 - **GitHub Actions CI/CD & repo compliance checks**: `github-actions-ci`
