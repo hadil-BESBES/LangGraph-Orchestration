@@ -5,14 +5,27 @@ build-backend = "hatchling.build"
 [project]
 name = "job-match-agent"
 version = "0.1.0"
-description = "AI-powered CLI assistant that matches, scores, and ranks tailored job offers against a candidate profile."
+description = "LangGraph-orchestrated CLI AI assistant that matches, critiques, scores, and ranks tailored job offers against a candidate profile."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
 authors = [{ name = "hadil-BESBES" }]
-keywords = ["ai-agent", "job-search", "openai", "ollama", "pydantic", "cli"]
+keywords = [
+    "ai-agent",
+    "job-search",
+    "langgraph",
+    "langchain",
+    "orchestration",
+    "openai",
+    "ollama",
+    "pydantic",
+    "cli",
+]
 dependencies = [
     "httpx>=0.27.0",
+    "langchain-core>=1.9.2",
+    "langchain-openai>=1.8.7",
+    "langgraph>=1.2.25",
     "openai>=1.50.0",
     "pydantic>=2.9.0",
     "pypdf>=7.2.0",

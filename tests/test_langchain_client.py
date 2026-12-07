@@ -1,0 +1,95 @@
+"""Unit tests for LangChainOpenAIClient and Ollama-safe JSON fallbacks."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from job_match_agent.llm_client import LangChainOpenAIClient, LLMClientError
+from job_match_agent.models import LLMJobEvaluation, LLMSettings
+
+
+def test_langchain_client_structured_invoke_happy_path() -> None:
+    """structured_invoke should return the validated Pydantic model from json_mode."""
+    expected = LLMJobEvaluation(
+        score=89,
+        matching_skills=["Python", "LangGraph"],
+        missing_skills=[],
+        criteria_alignment="Strong fit.",
+        tailored_pitch="Solid LangGraph and Python experience.",
+    )
+    structured_runnable = MagicMock()
+    structured_runnable.invoke.return_value = expected
+
+    fake_chat = MagicMock()
+    fake_chat.with_structured_output.return_value = structured_runnable
+
+    client = LangChainOpenAIClient(settings=LLMSettings(), chat_model=fake_chat)
+    result = client.structured_invoke(LLMJobEvaluation, "sys", "usr")
+
+    assert result == expected
+    fake_chat.with_structured_output.assert_called_once_with(
+        LLMJobEvaluation,
+        method="json_mode",
+    )
+
+
+def test_langchain_client_structured_invoke_falls_back_to_raw_json() -> None:
+    """structured_invoke should fall back to complete_json if json_mode fails."""
+    structured_runnable = MagicMock()
+    structured_runnable.invoke.side_effect = RuntimeError("json_mode unsupported")
+
+    bound_runnable = MagicMock()
+    bound_runnable.invoke.side_effect = RuntimeError("response_format unsupported")
+
+    fake_chat = MagicMock()
+    fake_chat.with_structured_output.return_value = structured_runnable
+    fake_chat.bind.return_value = bound_runnable
+    fake_chat.invoke.return_value = SimpleNamespace(
+        content='```json\n{"score": 84, "matching_skills": ["Python"], '
+        '"missing_skills": [], "criteria_alignment": "Good fit.", '
+        '"tailored_pitch": "Experienced Python developer."}\n```'
+    )
+
+    client = LangChainOpenAIClient(settings=LLMSettings(), chat_model=fake_chat)
+    result = client.structured_invoke(LLMJobEvaluation, "sys", "usr")
+
+    assert result.score == 84
+    assert result.matching_skills == ["Python"]
+    fake_chat.invoke.assert_called_once()
+
+
+def test_langchain_client_complete_json_falls_back_without_response_format() -> None:
+    """complete_json should retry plain invoke when response_format is rejected."""
+    bound_runnable = MagicMock()
+    bound_runnable.invoke.side_effect = ValueError(
+        "Bad request: response_format is not supported"
+    )
+
+    fake_chat = MagicMock()
+    fake_chat.bind.return_value = bound_runnable
+    fake_chat.invoke.return_value = SimpleNamespace(
+        content=[{"type": "text", "text": '{"score": 71, "tailored_pitch": "Fit."}'}]
+    )
+
+    client = LangChainOpenAIClient(settings=LLMSettings(), chat_model=fake_chat)
+    raw = client.complete_json("sys", "usr")
+
+    assert json.loads(raw)["score"] == 71
+    fake_chat.invoke.assert_called_once()
+
+
+def test_langchain_client_wraps_connection_errors() -> None:
+    """Connection or runtime failures should raise LLMClientError."""
+    bound_runnable = MagicMock()
+    bound_runnable.invoke.side_effect = ConnectionError("Ollama unreachable")
+
+    fake_chat = MagicMock()
+    fake_chat.bind.return_value = bound_runnable
+
+    client = LangChainOpenAIClient(settings=LLMSettings(), chat_model=fake_chat)
+    with pytest.raises(LLMClientError, match="Failed to query LangChain endpoint"):
+        client.complete_json("sys", "usr")

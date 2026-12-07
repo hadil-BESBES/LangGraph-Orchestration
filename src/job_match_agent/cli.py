@@ -16,19 +16,13 @@ from rich.table import Table
 
 from job_match_agent import __version__
 from job_match_agent.cv_parser import CVProfileParser
-from job_match_agent.job_source import (
-    JsonJobSource,
-    MultiSourceJobAggregator,
-    ProfileLoader,
-)
+from job_match_agent.graph import JobMatchOrchestrator
 from job_match_agent.llm_client import (
+    LangChainOpenAIClient,
     LLMClientError,
-    OpenAICompatibleClient,
     SupportsJsonCompletion,
 )
-from job_match_agent.matcher import JobMatchAgent
 from job_match_agent.models import CandidateProfile, JobMatchResult, LLMSettings
-from job_match_agent.offer_loader import SingleOfferLoader
 
 LIVE_LOG_PATH = Path(".cache/live_terminal.log")
 
@@ -206,6 +200,7 @@ class JobAgentCLI:
             help="Minimum compatibility score (0-100) to include in output.",
         )
         self._add_profile_override_args(match_parser)
+        self._add_orchestration_args(match_parser)
         match_parser.add_argument(
             "--output-json",
             type=Path,
@@ -276,6 +271,7 @@ class JobAgentCLI:
             help="Optional contract type override (e.g., CDI, CDD, Full-time).",
         )
         self._add_profile_override_args(compare_parser)
+        self._add_orchestration_args(compare_parser)
         compare_parser.add_argument(
             "--output-json",
             type=Path,
@@ -283,6 +279,22 @@ class JobAgentCLI:
             help="Optional path to save the compatibility report as JSON.",
         )
         self._add_llm_override_args(compare_parser)
+
+        graph_parser = subparsers.add_parser(
+            "graph",
+            help="Print or export the compiled LangGraph Mermaid diagram.",
+        )
+        graph_parser.add_argument(
+            "--subgraph",
+            action="store_true",
+            help="Render the evaluation/self-critique worker subgraph instead.",
+        )
+        graph_parser.add_argument(
+            "--output",
+            type=Path,
+            default=None,
+            help="Optional file path to save the Mermaid diagram.",
+        )
 
         return parser
 
@@ -331,6 +343,31 @@ class JobAgentCLI:
         )
 
     @staticmethod
+    def _add_orchestration_args(subparser: argparse.ArgumentParser) -> None:
+        """Attach LangGraph orchestration flags to a subcommand parser.
+
+        Args:
+            subparser: Subcommand parser receiving orchestration options.
+        """
+        subparser.add_argument(
+            "--interactive",
+            action="store_true",
+            help="Pause at the HITL review gate to select jobs before evaluation.",
+        )
+        subparser.add_argument(
+            "--max-retries",
+            type=int,
+            default=2,
+            help="Maximum self-critique/JSON retry attempts per offer (default: 2).",
+        )
+        subparser.add_argument(
+            "--thread-id",
+            type=str,
+            default="default",
+            help="Checkpoint thread ID for stateful LangGraph execution.",
+        )
+
+    @staticmethod
     def _add_llm_override_args(subparser: argparse.ArgumentParser) -> None:
         """Attach common LLM endpoint override flags to a subcommand parser.
 
@@ -375,6 +412,31 @@ class JobAgentCLI:
         if getattr(args, "model", None):
             updates["model"] = args.model
         return base_settings.model_copy(update=updates) if updates else base_settings
+
+    @staticmethod
+    def _build_profile_overrides(args: argparse.Namespace) -> dict[str, object]:
+        """Extract normalized profile override fields from parsed CLI arguments.
+
+        Args:
+            args: Parsed CLI namespace containing optional override flags.
+
+        Returns:
+            Dictionary of non-empty profile override values.
+        """
+        overrides: dict[str, object] = {}
+        if getattr(args, "level", None):
+            overrides["experience_level"] = args.level.strip()
+        if getattr(args, "domain", None):
+            overrides["domains"] = _parse_csv(args.domain)
+        if getattr(args, "location", None):
+            overrides["preferred_locations"] = _parse_csv(args.location)
+        if getattr(args, "keywords", None):
+            overrides["keywords"] = _parse_csv(args.keywords)
+        if getattr(args, "interests", None):
+            overrides["interests"] = _parse_csv(args.interests)
+        if getattr(args, "contract", None):
+            overrides["contract_types"] = _parse_csv(args.contract)
+        return overrides
 
     @staticmethod
     def _apply_profile_overrides(
@@ -530,7 +592,7 @@ class JobAgentCLI:
             Process exit code (``0`` on success).
         """
         settings = self._resolve_settings(args)
-        client = self._llm_client or OpenAICompatibleClient(settings=settings)
+        client = self._llm_client or LangChainOpenAIClient(settings=settings)
         self._console.print(
             "[dim]Extracting text and generating structured profile from "
             f"{args.pdf}...[/dim]"
@@ -542,8 +604,66 @@ class JobAgentCLI:
         self._render_imported_profile(profile, args.output)
         return 0
 
+    def _prompt_hitl_selection(self, jobs_payload: list[dict[str, object]]) -> str:
+        """Display candidate jobs at the HITL gate and prompt for user selection.
+
+        Args:
+            jobs_payload: List of candidate job metadata dictionaries from interrupt.
+
+        Returns:
+            Raw user selection string (indices, IDs, or ``"all"``).
+        """
+        table = Table(title="Candidate Job Offers (Human Review Gate)")
+        table.add_column("#", justify="right", style="bold")
+        table.add_column("ID")
+        table.add_column("Role", style="bold cyan")
+        table.add_column("Company")
+        table.add_column("Contract")
+        table.add_column("Source")
+        for item in jobs_payload:
+            table.add_row(
+                str(item.get("index", "")),
+                str(item.get("id", "")),
+                str(item.get("title", "")),
+                str(item.get("company", "")),
+                str(item.get("contract_type", "")),
+                str(item.get("source", "")),
+            )
+        self._console.print(table)
+        return input(
+            "Select job numbers/IDs to evaluate (comma-separated, or 'all'): "
+        ).strip()
+
+    def _execute_orchestrator(
+        self,
+        orchestrator: JobMatchOrchestrator,
+        initial_state: dict[str, object],
+        thread_id: str,
+    ) -> dict[str, object]:
+        """Run the LangGraph orchestrator and handle any HITL interrupt loops.
+
+        Args:
+            orchestrator: Compiled ``JobMatchOrchestrator`` instance.
+            initial_state: Initial ``OrchestrationState`` mapping.
+            thread_id: Checkpoint thread ID for stateful execution.
+
+        Returns:
+            Final completed orchestration state dictionary.
+        """
+        state = orchestrator.run(
+            initial_state,  # type: ignore[arg-type]
+            thread_id=thread_id,
+        )
+        while "__interrupt__" in state and state["__interrupt__"]:
+            interrupt_entry = state["__interrupt__"][0]
+            payload = getattr(interrupt_entry, "value", interrupt_entry)
+            jobs_payload = payload.get("jobs", []) if isinstance(payload, dict) else []
+            selection = self._prompt_hitl_selection(jobs_payload)
+            state = orchestrator.resume(selection or "all", thread_id=thread_id)
+        return state
+
     def _run_match(self, args: argparse.Namespace) -> int:
-        """Execute the match subcommand.
+        """Execute the match subcommand via the LangGraph orchestrator.
 
         Args:
             args: Parsed CLI arguments for ``match``.
@@ -552,54 +672,57 @@ class JobAgentCLI:
             Process exit code (``0`` on success).
         """
         settings = self._resolve_settings(args)
-        client = self._llm_client or OpenAICompatibleClient(settings=settings)
-
+        client = self._llm_client or LangChainOpenAIClient(settings=settings)
+        orchestrator = JobMatchOrchestrator(
+            llm_client=client,
+            on_progress=lambda job: self._console.print(
+                f"[dim]Evaluating job: {job.title} @ {job.company}...[/dim]"
+            ),
+        )
         if args.cv is not None:
             self._console.print(
                 f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
             )
-            base_profile = CVProfileParser(llm_client=client).parse_pdf(args.cv)
-        else:
-            base_profile = ProfileLoader().load(args.profile)
-
-        profile = self._apply_profile_overrides(base_profile, args)
-
         if args.live:
-            aggregator = MultiSourceJobAggregator.from_names(_parse_csv(args.sources))
-            names = ", ".join(source.source_name for source in aggregator.sources)
-            self._console.print(f"[dim]Fetching live offers from: {names}...[/dim]")
-            jobs = aggregator.fetch_jobs(
-                keyword=args.keyword,
-                profile=profile,
-                limit=args.limit,
+            self._console.print(
+                f"[dim]Fetching live offers from: {args.sources}...[/dim]"
             )
-            counts_summary = ", ".join(
-                f"{name}={count}"
-                for name, count in aggregator.last_source_counts.items()
-            )
-            if counts_summary:
-                self._console.print(
-                    f"[dim]Fetched candidate pools: {counts_summary}[/dim]"
-                )
-            for warning in aggregator.last_errors:
-                self._console.print(f"[yellow]Warning ({warning})[/yellow]")
-        else:
-            jobs = JsonJobSource().load_jobs(args.jobs, limit=args.limit)
 
-        if not jobs:
+        initial_state: dict[str, object] = {
+            "mode": "match",
+            "profile_path": args.profile,
+            "cv_path": args.cv,
+            "profile_overrides": self._build_profile_overrides(args),
+            "live": args.live,
+            "sources": _parse_csv(args.sources),
+            "jobs_path": args.jobs,
+            "keyword": args.keyword,
+            "limit": args.limit,
+            "min_score": args.min_score,
+            "max_retries": args.max_retries,
+            "enable_hitl": args.interactive,
+        }
+        final_state = self._execute_orchestrator(
+            orchestrator,
+            initial_state,
+            thread_id=args.thread_id,
+        )
+
+        source_counts = final_state.get("source_counts") or {}
+        if args.live and isinstance(source_counts, dict) and source_counts:
+            counts_summary = ", ".join(
+                f"{name}={count}" for name, count in source_counts.items()
+            )
+            self._console.print(f"[dim]Fetched candidate pools: {counts_summary}[/dim]")
+        for warning in final_state.get("warnings") or []:
+            self._console.print(f"[yellow]Warning ({warning})[/yellow]")
+
+        candidate_jobs = final_state.get("candidate_jobs") or []
+        if not candidate_jobs:
             self._console.print("[yellow]No job offers found to evaluate.[/yellow]")
             return 0
 
-        agent = JobMatchAgent(llm_client=client)
-        results = agent.rank_jobs(
-            profile=profile,
-            jobs=jobs,
-            min_score=args.min_score,
-            on_progress=lambda idx, total, job: self._console.print(
-                f"[dim]Evaluating job {idx}/{total}: "
-                f"{job.title} @ {job.company}...[/dim]"
-            ),
-        )
+        results: list[JobMatchResult] = list(final_state.get("ranked_results") or [])
         self._render_results(results)
 
         if args.output_json:
@@ -643,7 +766,7 @@ class JobAgentCLI:
         )
 
     def _run_compare(self, args: argparse.Namespace) -> int:
-        """Execute the compare subcommand for one CV against one job offer.
+        """Execute the compare subcommand via the LangGraph orchestrator.
 
         Args:
             args: Parsed CLI arguments for ``compare``.
@@ -659,52 +782,50 @@ class JobAgentCLI:
             raise ValueError("Provide --offer-url, --offer-file, or --offer-text.")
 
         settings = self._resolve_settings(args)
-        client = self._llm_client or OpenAICompatibleClient(settings=settings)
+        client = self._llm_client or LangChainOpenAIClient(settings=settings)
+        orchestrator = JobMatchOrchestrator(
+            llm_client=client,
+            on_progress=lambda job: self._console.print(
+                f"[dim]Scoring compatibility vs {job.title} @ {job.company}...[/dim]"
+            ),
+        )
 
         if args.cv is not None:
             self._console.print(
                 f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
             )
-            base_profile = CVProfileParser(llm_client=client).parse_pdf(args.cv)
-        else:
-            base_profile = ProfileLoader().load(args.profile)
-
-        profile = self._apply_profile_overrides(base_profile, args)
-        loader = SingleOfferLoader()
-
         if args.offer_url:
             self._console.print(
                 f"[dim]Fetching job offer from URL: {args.offer_url}...[/dim]"
             )
-            offer = loader.load_from_url(
-                args.offer_url,
-                title=args.offer_title,
-                company=args.offer_company,
-                location=args.offer_location,
-                contract_type=args.offer_contract,
-            )
-        elif args.offer_file:
-            offer = loader.load_from_file(
-                args.offer_file,
-                title=args.offer_title,
-                company=args.offer_company,
-                location=args.offer_location,
-                contract_type=args.offer_contract,
-            )
-        else:
-            offer = loader.from_text(
-                args.offer_text,
-                title=args.offer_title or "Provided Job Offer",
-                company=args.offer_company or "Provided Company",
-                location=args.offer_location or "Unspecified",
-                contract_type=args.offer_contract or "Unspecified",
-            )
 
-        self._console.print(
-            f"[dim]Scoring compatibility: {profile.name} vs "
-            f"{offer.title} @ {offer.company}...[/dim]"
+        initial_state: dict[str, object] = {
+            "mode": "compare",
+            "profile_path": args.profile,
+            "cv_path": args.cv,
+            "profile_overrides": self._build_profile_overrides(args),
+            "offer_url": args.offer_url,
+            "offer_file": args.offer_file,
+            "offer_text": args.offer_text,
+            "offer_overrides": {
+                "title": args.offer_title,
+                "company": args.offer_company,
+                "location": args.offer_location,
+                "contract_type": args.offer_contract,
+            },
+            "max_retries": args.max_retries,
+            "enable_hitl": args.interactive,
+        }
+        final_state = self._execute_orchestrator(
+            orchestrator,
+            initial_state,
+            thread_id=args.thread_id,
         )
-        result = JobMatchAgent(llm_client=client).evaluate_job(profile, offer)
+        ranked = list(final_state.get("ranked_results") or [])
+        if not ranked:
+            raise ValueError("Comparison produced no evaluation result.")
+
+        result = ranked[0]
         self._render_comparison(result)
 
         if args.output_json:
@@ -715,6 +836,27 @@ class JobAgentCLI:
             )
             self._console.print(
                 f"[green]Saved compatibility report to {args.output_json}[/green]"
+            )
+        return 0
+
+    def _run_graph(self, args: argparse.Namespace) -> int:
+        """Render or export the compiled LangGraph Mermaid diagram.
+
+        Args:
+            args: Parsed CLI arguments for ``graph``.
+
+        Returns:
+            Process exit code (``0`` on success).
+        """
+        client = self._llm_client or LangChainOpenAIClient(settings=LLMSettings())
+        orchestrator = JobMatchOrchestrator(llm_client=client)
+        mermaid = orchestrator.render_mermaid(include_worker=args.subgraph)
+        self._console.print(mermaid)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(f"{mermaid}\n", encoding="utf-8")
+            self._console.print(
+                f"[green]Saved Mermaid diagram to {args.output}[/green]"
             )
         return 0
 
@@ -758,6 +900,8 @@ class JobAgentCLI:
                 return self._run_compare(args)
             if args.command == "match":
                 return self._run_match(args)
+            if args.command == "graph":
+                return self._run_graph(args)
         except (FileNotFoundError, ValueError, ValidationError, LLMClientError) as exc:
             self._console.print(f"[bold red]Error:[/bold red] {exc}")
             return 1

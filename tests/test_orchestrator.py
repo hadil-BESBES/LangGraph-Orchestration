@@ -1,0 +1,420 @@
+"""Unit and integration tests for LangGraph orchestration workflows."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from rich.console import Console
+
+from job_match_agent.cli import JobAgentCLI
+from job_match_agent.graph import EvaluationCritic, JobMatchOrchestrator
+from job_match_agent.models import CandidateProfile, JobMatchResult, JobOffer
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class _SequencedFakeLLM:
+    """Fake LLM client supporting per-offer scripted response sequences."""
+
+    def __init__(self, sequences_by_keyword: dict[str, list[str]]) -> None:
+        self._sequences = {k: list(v) for k, v in sequences_by_keyword.items()}
+        self.calls: list[str] = []
+
+    def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        del system_prompt
+        self.calls.append(user_prompt)
+        for keyword, replies in self._sequences.items():
+            if keyword in user_prompt:
+                if len(replies) > 1:
+                    return replies.pop(0)
+                return replies[0]
+        return json.dumps(
+            {
+                "score": 55,
+                "matching_skills": ["Python"],
+                "missing_skills": [],
+                "criteria_alignment": "Moderate fit.",
+                "tailored_pitch": "Solid Python background for this role.",
+            }
+        )
+
+
+def _sample_profile() -> CandidateProfile:
+    return CandidateProfile(
+        name="Alex",
+        title="AI Engineer",
+        experience_level="Junior",
+        years_experience=2,
+        skills=["Python", "Pydantic", "LangGraph"],
+        contract_types=["CDI"],
+    )
+
+
+def test_orchestrator_match_fanout_ranks_and_filters() -> None:
+    """Parallel Send fan-out should evaluate all offers, filter min_score, and sort."""
+    llm = _SequencedFakeLLM(
+        {
+            "NovaFlow AI": [
+                json.dumps(
+                    {
+                        "score": 94,
+                        "matching_skills": ["Python", "Pydantic"],
+                        "missing_skills": [],
+                        "criteria_alignment": "Strong CDI match.",
+                        "tailored_pitch": "Strong Python & AI match for NovaFlow.",
+                    }
+                )
+            ],
+            "CloudBridge": [
+                json.dumps(
+                    {
+                        "score": 66,
+                        "matching_skills": ["Python"],
+                        "missing_skills": ["React"],
+                        "criteria_alignment": "Partial stack match.",
+                        "tailored_pitch": "Solid Python backend foundation.",
+                    }
+                )
+            ],
+            "AeroSensors": [
+                json.dumps(
+                    {
+                        "score": 18,
+                        "matching_skills": [],
+                        "missing_skills": ["C", "C++"],
+                        "criteria_alignment": "Different domain.",
+                        "tailored_pitch": "Different embedded hardware domain.",
+                    }
+                )
+            ],
+        }
+    )
+
+    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    final_state = orchestrator.run(
+        {
+            "mode": "match",
+            "profile_path": REPO_ROOT / "examples" / "candidate_profile.json",
+            "jobs_path": REPO_ROOT / "examples" / "sample_jobs.json",
+            "limit": 5,
+            "min_score": 50,
+            "max_retries": 2,
+            "enable_hitl": False,
+        },
+        thread_id="test-fanout",
+    )
+
+    ranked: list[JobMatchResult] = final_state["ranked_results"]
+    assert [r.score for r in ranked] == [94, 66]
+    assert ranked[0].job.company == "NovaFlow AI"
+    assert ranked[0].evaluation_attempts == 1
+
+
+def test_orchestrator_compare_mode_single_offer() -> None:
+    """Compare mode should route through load_single_offer and evaluate once."""
+    llm = _SequencedFakeLLM(
+        {
+            "VectorLabs": [
+                json.dumps(
+                    {
+                        "score": 88,
+                        "matching_skills": ["Python", "LangGraph"],
+                        "missing_skills": [],
+                        "criteria_alignment": "Great AI agent alignment.",
+                        "tailored_pitch": "Built stateful LangGraph pipelines.",
+                    }
+                )
+            ]
+        }
+    )
+    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    final_state = orchestrator.run(
+        {
+            "mode": "compare",
+            "profile": _sample_profile(),
+            "offer_text": "Looking for a Python & LangGraph AI engineer.",
+            "offer_overrides": {
+                "title": "AI Engineer",
+                "company": "VectorLabs",
+                "location": "Remote",
+                "contract_type": "CDI",
+            },
+            "max_retries": 2,
+            "enable_hitl": False,
+        },
+        thread_id="test-compare",
+    )
+
+    ranked: list[JobMatchResult] = final_state["ranked_results"]
+    assert len(ranked) == 1
+    assert ranked[0].job.company == "VectorLabs"
+    assert ranked[0].score == 88
+
+
+def test_self_critique_retries_on_inconsistent_evaluation() -> None:
+    """Worker subgraph should retry with critique feedback when evaluation fails."""
+    llm = _SequencedFakeLLM(
+        {
+            "CritiqueJob": [
+                json.dumps(
+                    {
+                        "score": 90,
+                        "matching_skills": [],
+                        "missing_skills": ["Python"],
+                        "criteria_alignment": "Inconsistent.",
+                        "tailored_pitch": "Short",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "score": 85,
+                        "matching_skills": ["Python"],
+                        "missing_skills": ["Go"],
+                        "criteria_alignment": "Strong Python fit.",
+                        "tailored_pitch": "Strong Python & LangGraph experience.",
+                    }
+                ),
+            ]
+        }
+    )
+    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    final_state = orchestrator.run(
+        {
+            "mode": "compare",
+            "profile": _sample_profile(),
+            "offer_text": "Python & Go backend role.",
+            "offer_overrides": {"title": "CritiqueJob", "company": "RetryCo"},
+            "max_retries": 2,
+            "enable_hitl": False,
+        },
+        thread_id="test-critique-retry",
+    )
+
+    ranked = final_state["ranked_results"]
+    assert len(ranked) == 1
+    assert ranked[0].evaluation_attempts == 2
+    assert ranked[0].score == 85
+    assert "Revision feedback" in llm.calls[1]
+
+
+def test_self_critique_retries_on_malformed_json_then_succeeds() -> None:
+    """Worker subgraph should recover from invalid JSON within max_retries."""
+    llm = _SequencedFakeLLM(
+        {
+            "JsonRetryCo": [
+                "not valid json at all",
+                json.dumps(
+                    {
+                        "score": 79,
+                        "matching_skills": ["Python"],
+                        "missing_skills": [],
+                        "criteria_alignment": "Good fit.",
+                        "tailored_pitch": "Ready to contribute on Python workflows.",
+                    }
+                ),
+            ]
+        }
+    )
+    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    final_state = orchestrator.run(
+        {
+            "mode": "compare",
+            "profile": _sample_profile(),
+            "offer_text": "Python engineer.",
+            "offer_overrides": {"title": "Engineer", "company": "JsonRetryCo"},
+            "max_retries": 2,
+            "enable_hitl": False,
+        },
+        thread_id="test-json-retry",
+    )
+
+    assert len(final_state["ranked_results"]) == 1
+    assert final_state["ranked_results"][0].evaluation_attempts == 2
+
+
+def test_self_critique_respects_max_retries_cap() -> None:
+    """Worker subgraph should stop after max_retries even if critique still fails."""
+    bad_payload = json.dumps(
+        {
+            "score": 95,
+            "matching_skills": [],
+            "missing_skills": ["Rust"],
+            "criteria_alignment": "Mismatch.",
+            "tailored_pitch": "Too short",
+        }
+    )
+    llm = _SequencedFakeLLM({"CapCo": [bad_payload, bad_payload, bad_payload]})
+    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    final_state = orchestrator.run(
+        {
+            "mode": "compare",
+            "profile": _sample_profile(),
+            "offer_text": "Rust systems role.",
+            "offer_overrides": {"title": "Systems", "company": "CapCo"},
+            "max_retries": 2,
+            "enable_hitl": False,
+        },
+        thread_id="test-retry-cap",
+    )
+
+    assert len(llm.calls) == 2
+    assert final_state["ranked_results"][0].evaluation_attempts == 2
+    assert "Revise the evaluation" in final_state["ranked_results"][0].critique_notes
+
+
+def test_hitl_interrupt_and_resume_evaluates_selected_only() -> None:
+    """HITL interrupt should pause and evaluate only the human-selected job."""
+    llm = _SequencedFakeLLM(
+        {
+            "CloudBridge": [
+                json.dumps(
+                    {
+                        "score": 77,
+                        "matching_skills": ["Python"],
+                        "missing_skills": ["React"],
+                        "criteria_alignment": "Good backend match.",
+                        "tailored_pitch": "Strong Python engineering background.",
+                    }
+                )
+            ]
+        }
+    )
+    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    interrupted = orchestrator.run(
+        {
+            "mode": "match",
+            "profile_path": REPO_ROOT / "examples" / "candidate_profile.json",
+            "jobs_path": REPO_ROOT / "examples" / "sample_jobs.json",
+            "limit": 3,
+            "enable_hitl": True,
+        },
+        thread_id="test-hitl",
+    )
+
+    assert "__interrupt__" in interrupted
+    assert len(llm.calls) == 0
+
+    completed = orchestrator.resume(["2"], thread_id="test-hitl")
+    ranked = completed["ranked_results"]
+    assert len(ranked) == 1
+    assert ranked[0].job.company == "CloudBridge"
+    assert len(llm.calls) == 1
+
+
+def test_empty_job_pool_routes_cleanly_to_rank_and_filter() -> None:
+    """Empty candidate job lists should skip fan-out and return empty ranked_results."""
+    llm = _SequencedFakeLLM({})
+    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    empty_jobs_path = REPO_ROOT / "tests" / "__nonexistent_empty_skip.json"
+    assert not empty_jobs_path.exists()
+
+    final_state = orchestrator.run(
+        {
+            "mode": "match",
+            "profile": _sample_profile(),
+            "jobs_path": None,
+            "live": False,
+            "enable_hitl": False,
+        },
+        thread_id="test-empty",
+    )
+    assert final_state["ranked_results"] == []
+    assert llm.calls == []
+
+
+def test_render_mermaid_contains_graph_nodes() -> None:
+    """render_mermaid should include top-level and worker subgraph node names."""
+    orchestrator = JobMatchOrchestrator(llm_client=_SequencedFakeLLM({}))
+    main_diagram = orchestrator.render_mermaid()
+    worker_diagram = orchestrator.render_mermaid(include_worker=True)
+
+    for node_name in (
+        "ingest_profile",
+        "acquire_jobs",
+        "load_single_offer",
+        "human_review_gate",
+        "evaluate_worker",
+        "rank_and_filter",
+    ):
+        assert node_name in main_diagram
+
+    assert "evaluate_offer" in worker_diagram
+    assert "critique_evaluation" in worker_diagram
+
+
+def test_cli_graph_subcommand_prints_and_saves_mermaid(tmp_path: Path) -> None:
+    """job-agent graph should print Mermaid text and optionally write --output."""
+    out_file = tmp_path / "workflow.mmd"
+    console = Console(record=True)
+    cli = JobAgentCLI(llm_client=_SequencedFakeLLM({}), console=console)
+
+    exit_code = cli.run(["graph", "--output", str(out_file)])
+    assert exit_code == 0
+    assert out_file.is_file()
+    saved_text = out_file.read_text(encoding="utf-8")
+    assert "human_review_gate" in saved_text
+    assert "evaluate_worker" in console.export_text()
+
+
+def test_cli_match_interactive_prompts_and_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """job-agent match --interactive should pause for HITL selection and resume."""
+    llm = _SequencedFakeLLM(
+        {
+            "NovaFlow AI": [
+                json.dumps(
+                    {
+                        "score": 93,
+                        "matching_skills": ["Python"],
+                        "missing_skills": [],
+                        "criteria_alignment": "Strong AI match.",
+                        "tailored_pitch": "Strong Python & AI agent fit.",
+                    }
+                )
+            ]
+        }
+    )
+    console = Console(record=True)
+    cli = JobAgentCLI(llm_client=llm, console=console)
+    monkeypatch.setattr(cli, "_prompt_hitl_selection", lambda jobs: "1")
+
+    exit_code = cli.run(
+        [
+            "match",
+            "--profile",
+            str(REPO_ROOT / "examples" / "candidate_profile.json"),
+            "--jobs",
+            str(REPO_ROOT / "examples" / "sample_jobs.json"),
+            "--interactive",
+            "--thread-id",
+            "cli-hitl-test",
+        ]
+    )
+
+    assert exit_code == 0
+    rendered = console.export_text()
+    assert "NovaFlow AI" in rendered
+    assert len(llm.calls) == 1
+
+
+def test_evaluation_critic_detects_skill_overlap() -> None:
+    """EvaluationCritic should reject overlapping matching and missing skills."""
+    critic = EvaluationCritic()
+    result = JobMatchResult(
+        job=JobOffer(
+            id="1",
+            title="AI Engineer",
+            company="TestCo",
+            description="Python role.",
+        ),
+        score=70,
+        matching_skills=["Python"],
+        missing_skills=["python"],
+        tailored_pitch="Good fit for Python engineering.",
+    )
+    verdict = critic.evaluate(_sample_profile(), result.job, result)
+    assert not verdict.passed
+    assert "python" in verdict.feedback.lower()

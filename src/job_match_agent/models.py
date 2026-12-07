@@ -179,6 +179,20 @@ class LLMJobEvaluation(BaseModel):
     tailored_pitch: str = Field(min_length=1)
 
 
+class CritiqueVerdict(BaseModel):
+    """Structured quality verdict produced by the self-critique node.
+
+    Attributes:
+        passed (bool): Whether the evaluation met all quality and consistency checks.
+        issues (list[str]): Specific validation or consistency defects discovered.
+        feedback (str): Actionable correction instructions for retry attempts.
+    """
+
+    passed: bool
+    issues: list[str] = Field(default_factory=list)
+    feedback: str = Field(default="")
+
+
 class JobMatchResult(BaseModel):
     """Combined job offer and AI compatibility evaluation.
 
@@ -189,6 +203,8 @@ class JobMatchResult(BaseModel):
         missing_skills (list[str]): Offer skills missing from the candidate profile.
         criteria_alignment (str): Summary of alignment across job-search criteria.
         tailored_pitch (str): Concise application pitch tailored to the offer.
+        critique_notes (str): Notes recorded by the self-critique validator.
+        evaluation_attempts (int): Number of evaluation attempts performed.
     """
 
     job: JobOffer
@@ -197,6 +213,8 @@ class JobMatchResult(BaseModel):
     missing_skills: list[str] = Field(default_factory=list)
     criteria_alignment: str = Field(default="")
     tailored_pitch: str = Field(min_length=1)
+    critique_notes: str = Field(default="")
+    evaluation_attempts: int = Field(default=1, ge=1)
 
     @property
     def fit_label(self) -> str:
