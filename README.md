@@ -18,9 +18,9 @@
 
 <br/>
 
-**Job-Search-Agent** is an end-to-end **LangGraph-orchestrated** AI job-search assistant built to parse your CV, audit ATS compatibility (`0–100%`), discover live roles across **5 free zero-API-key job boards**, score and rank opportunities with self-critique retries, research hiring companies, map skill-gap upskilling roadmaps, and draft tailored cover letters and outreach—without inventing anything about you.
+**Job-Search-Agent** is an end-to-end **LangGraph-orchestrated** AI job-search assistant and **Model Context Protocol ([MCP](https://modelcontextprotocol.io/)) server** (`job-search-agent`) built to parse your CV, audit ATS compatibility (`0–100%`), discover live roles across **5 free zero-API-key job boards**, score and rank opportunities with self-critique retries, research hiring companies, map skill-gap upskilling roadmaps, and draft tailored cover letters and outreach—without inventing anything about you.
 
-Run it **100% locally** with Ollama (`gemma4:e4b`) or connect any **Bring-Your-Own-Key (BYOK)** OpenAI-compatible cloud provider (OpenAI, Groq, OpenRouter, Mistral).
+Use it interactively via the CLI (`uv run job-agent chat`), run it **100% locally** with Ollama (`gemma4:e4b`) or any **Bring-Your-Own-Key (BYOK)** OpenAI-compatible provider (OpenAI, Groq, OpenRouter, Mistral), or plug it directly into **Claude Desktop**, **Cursor**, and other AI projects via `uv run python mcp_server.py`.
 
 ---
 
