@@ -11,15 +11,16 @@
   [![OpenAI Compatible](https://img.shields.io/badge/OpenAI-Compatible-412991?style=flat&logo=openai)](https://platform.openai.com/)
   [![Ollama](https://img.shields.io/badge/Ollama-Local%20AI-black?style=flat&logo=ollama)](https://ollama.com/)
   [![Pydantic](https://img.shields.io/badge/Pydantic-v2-E92063?style=flat&logo=pydantic)](https://docs.pydantic.dev/)
+  [![MCP](https://img.shields.io/badge/MCP-Server-000000?style=flat)](https://modelcontextprotocol.io/)
   [![uv](https://img.shields.io/badge/uv-Package%20Manager-DE5FE9?style=flat&logo=uv)](https://docs.astral.sh/uv/)
   [![License](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 </div>
 
 <br/>
 
-**Job-Search-Agent** is an end-to-end **LangGraph-orchestrated** AI job-search assistant built to parse your CV, audit ATS compatibility (`0–100%`), discover live roles across **5 free zero-API-key job boards**, score and rank opportunities with self-critique retries, research hiring companies, map skill-gap upskilling roadmaps, and draft tailored cover letters and outreach—without inventing anything about you.
+**Job-Search-Agent** is an end-to-end **LangGraph-orchestrated** AI job-search assistant and **Model Context Protocol ([MCP](https://modelcontextprotocol.io/)) server** (`job-search-agent`) built to parse your CV, audit ATS compatibility (`0–100%`), discover live roles across **5 free zero-API-key job boards**, score and rank opportunities with self-critique retries, research hiring companies, map skill-gap upskilling roadmaps, and draft tailored cover letters and outreach—without inventing anything about you.
 
-Run it **100% locally** with Ollama (`gemma4:e4b`) or connect any **Bring-Your-Own-Key (BYOK)** OpenAI-compatible cloud provider (OpenAI, Groq, OpenRouter, Mistral).
+Use it interactively via the CLI (`uv run job-agent chat`), run it **100% locally** with Ollama (`gemma4:e4b`) or any **Bring-Your-Own-Key (BYOK)** OpenAI-compatible provider (OpenAI, Groq, OpenRouter, Mistral), or plug it directly into **Claude Desktop**, **Cursor**, and other AI projects via `uv run python mcp_server.py`.
 
 ---
 
@@ -30,6 +31,7 @@ Run it **100% locally** with Ollama (`gemma4:e4b`) or connect any **Bring-Your-O
 - [Architecture Pipeline](#architecture-pipeline)
 - [Quick Start](#quick-start)
 - [Interactive Agent Tools (`@tool`)](#interactive-agent-tools-tool)
+- [MCP Integration (Claude Desktop / Cursor)](#mcp-integration-claude-desktop--cursor)
 - [CLI Commands & Common Examples](#cli-commands--common-examples)
 - [Project Structure](#project-structure)
 - [Configuration](#configuration)
@@ -45,11 +47,11 @@ Run it **100% locally** with Ollama (`gemma4:e4b`) or connect any **Bring-Your-O
 
 - **Stateful LangGraph Orchestration:** Coordinates `ingest_profile`, mode-based routing (`acquire_jobs` vs `load_single_offer`), optional human-in-the-loop (HITL) `interrupt()` review, parallel `Send` worker fan-out, and `rank_and_filter` inside a compiled `StateGraph`.
 - **Self-Critique & Automatic Retry Loops:** Dedicated LangGraph subgraphs (`evaluate_offer <-> critique_evaluation`, `generate_draft <-> critique_draft`, `analyze_gaps <-> critique_report`, `generate_coaching <-> critique_coaching`) catch malformed JSON, unfilled placeholders, and score/skill contradictions automatically.
-- **9 Focused LangGraph `@tool` Capabilities + Interactive Chat:** Talk naturally via `uv run job-agent chat` (`MessagesState` + `ToolNode` + `InMemorySaver`) or invoke any capability directly from the CLI.
+- **9 Focused LangGraph `@tool` Capabilities + MCP Server:** Talk naturally via `uv run job-agent chat` (`MessagesState` + `ToolNode` + `InMemorySaver`), invoke any capability from the CLI, or expose all 9 tools over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) via `uv run python mcp_server.py`.
 - **Hybrid ATS CV Compatibility Checker (`0–100%`):** Combines objective `pypdf` checks (parseability, length, contact signals, English/French ATS sections, formatting metrics, and optional offer keyword match `%`) with optional LLM coaching fixes.
 - **5 Free Zero-Key Live Job Boards:** Aggregates, cleans HTML, deduplicates, and pre-ranks offers from `Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, and `RemoteOK` with `3x`-weighted contract matching (`CDI`, `CDD`, `Full-time`, `Internship`).
 - **Free DuckDuckGo Company Research:** Gathers public company info and detects engineering tech signals with zero API keys (and optional `--summarize` LLM synthesis).
-- **Strict Pydantic v2 Contracts & DevSecOps Guardrails:** Typed models end-to-end, `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstring enforcement), `pytest` (74 offline tests), `pre-commit` + `betterleaks`, and GitHub Actions CI.
+- **Strict Pydantic v2 Contracts & DevSecOps Guardrails:** Typed models end-to-end, `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstring enforcement), `pytest` (78 offline tests), `pre-commit` + `betterleaks`, and GitHub Actions CI.
 
 ---
 
@@ -140,6 +142,55 @@ When you talk to the agent via `uv run job-agent chat` (or invoke tools programm
 
 ---
 
+## MCP Integration (Claude Desktop / Cursor)
+
+Expose **Job-Search-Agent** as a standard [MCP server](https://modelcontextprotocol.io/) (`job-search-agent`) powered by the official `mcp` v2 `MCPServer` SDK so **Claude Desktop**, **Cursor**, or any external AI agent can call all **9 focused job-search tools** natively.
+
+```bash
+# Default stdio transport (for Claude Desktop, Cursor, and local MCP clients)
+uv run python mcp_server.py
+
+# Equivalent packaged console entrypoint
+uv run job-agent-mcp
+
+# Optional HTTP transport (for external services or remote workflows)
+uv run python mcp_server.py --transport streamable-http --host 127.0.0.1 --port 8000
+```
+
+### Exposed MCP Tools
+
+| Tool | LLM? | Description |
+|---|---|---|
+| `list_job_sources` | No | Metadata only. Returns available free job boards, masked LLM settings, and tool capabilities. |
+| `search_job_offers` | No | Retrieval and Stage-1 pre-ranking only across local JSON or the 5 free live APIs. |
+| `import_cv_profile` | Yes | Parses a CV PDF into a validated `CandidateProfile` JSON (`CDI`/`CDD` aware). |
+| `match_and_rank_jobs` | Yes | Runs the full LangGraph orchestrator (`Send` fan-out + self-critique retries). |
+| `compare_cv_to_offer` | Yes | Scores compatibility between a CV/profile and one offer (URL, file, or text). |
+| `draft_application` | Yes | Drafts a tailored cover letter, recruiter email, and LinkedIn outreach message with self-critique. |
+| `analyze_skill_gaps` | Yes | Generates grounded CV bullet rewrites and a weekly upskilling roadmap across target offers. |
+| `research_company` | Optional | Searches public company info via free DuckDuckGo search, with optional LLM synthesis. |
+| `check_cv_ats` | Optional | Audits a CV for ATS compatibility (`0–100%` score, optional offer keyword match %, and concrete fixes). |
+
+### Claude Desktop / Cursor Config
+
+Add `job-search-agent` to your MCP client configuration (`claude_desktop_config.json` or `.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "job-search-agent": {
+      "command": "uv",
+      "args": ["run", "python", "mcp_server.py"],
+      "cwd": "/Users/Mac/projects/LangGraph-Orchestration"
+    }
+  }
+}
+```
+
+> **Connect from Other Python / LangGraph Projects:** Any external agent using the official `mcp` client (`stdio_client` / `ClientSession`) or `langchain-mcp-adapters` can spawn `uv run python mcp_server.py` (or connect to `--transport streamable-http`) to load all 9 tools automatically.
+
+---
+
 ## CLI Commands & Common Examples
 
 ### Available Commands
@@ -197,13 +248,15 @@ uv run job-agent graph --output workflow.mmd
 
 ```text
 LangGraph-Orchestration/
-├── pyproject.toml                   # uv dependencies, CLI entrypoint, black & ruff (D/DOC) config
+├── pyproject.toml                   # uv dependencies, CLI/MCP entrypoints, black & ruff (D/DOC) config
+├── mcp_server.py                    # Root launcher for `uv run python mcp_server.py`
 ├── AGENTS.md                        # Engineering, GitOps, security, and skill guardrails
 ├── .agents/skills/                  # Reusable workflow skills (git-ops, python-quality, langgraph-orchestration, ...)
 ├── .github/workflows/ci.yml         # GitHub Actions CI (DoD, black, ruff, pytest, betterleaks)
 ├── examples/                        # Sample candidate profile, local jobs, and offer text
 ├── src/job_match_agent/
 │   ├── cli.py                       # Rich CLI runner & Wave Terminal live log mirroring
+│   ├── mcp_server.py                # Official MCP v2 MCPServer exposing all 9 focused tools
 │   ├── models.py                    # Strict Pydantic v2 data contracts
 │   ├── llm_client.py                # LangChainOpenAIClient (ChatOpenAI + Ollama-safe fallback)
 │   ├── cv_parser.py                 # PDF text extraction + deterministic CDI/CDD enrichment
@@ -220,7 +273,7 @@ LangGraph-Orchestration/
 │       ├── workflow.py              # JobMatchOrchestrator (Send fan-out + HITL + InMemorySaver)
 │       ├── tools.py                 # 9 explicit LangGraph @tool definitions & TOOL_CATALOG
 │       └── chat_agent.py            # JobMatchChatAgent (MessagesState + ToolNode + memory)
-└── tests/                           # 74 offline unit, graph, tool, and repo compliance tests
+└── tests/                           # 78 offline unit, graph, MCP, tool, and repo compliance tests
 ```
 
 ---
@@ -267,7 +320,7 @@ Validated offline with mocked LLM/HTTP boundaries, strict Pydantic v2 validation
 
 | Check | Tool | Coverage / Standard |
 |---|---|---|
-| **Unit, Graph & Repo Tests** | `pytest` | **74 offline tests** covering models, clients, LangGraph orchestration, HITL, retries, all 9 `@tool`s, CLI, and repo compliance. |
+| **Unit, Graph & Repo Tests** | `pytest` | **78 offline tests** covering models, clients, LangGraph orchestration, HITL, retries, all 9 `@tool`s, MCP server, CLI, and repo compliance. |
 | **Code Formatting** | `black` | 88-character formatting across `src/` and `tests/`. |
 | **Static & Docstring Linting** | `ruff` | `E`, `F`, `I`, `UP`, `B`, `D`, and `DOC` rules (Google-style `Args`/`Returns`/`Attributes`/`Raises`). |
 | **Secret Scanning** | `pre-commit` + `betterleaks` | Blocks API keys, private keys, and sensitive files before every commit. |
