@@ -101,6 +101,7 @@ Inspect active settings, extract structured profiles from PDF CVs, or run multi-
 | `uv run job-agent compare` | Scores compatibility between a CV (`--cv` or `--profile`) and one offer (`--offer-url`, `--offer-file`, or `--offer-text`). |
 | `uv run job-agent draft` | Drafts a tailored cover letter, recruiter email, and LinkedIn outreach message with self-critique retries. |
 | `uv run job-agent improve-cv` | Analyzes skill gaps across target offers and generates CV bullet rewrites plus an upskilling roadmap. |
+| `uv run job-agent research` | Searches public company info via free DuckDuckGo search (with optional `--summarize` LLM brief). |
 | `uv run job-agent match` | Runs the LangGraph orchestration pipeline to score, critique, and rank local (`--jobs`) or live (`--live`) offers. |
 | `uv run job-agent graph` | Prints or exports (`--output`) the compiled LangGraph Mermaid diagram (`--subgraph` or `--chat`). |
 | `uv run job-agent tools` | Lists all registered LangGraph `@tool` capabilities and whether each invokes an LLM. |
@@ -117,6 +118,7 @@ Inspect active settings, extract structured profiles from PDF CVs, or run multi-
 | `compare_cv_to_offer` | Yes | Scores a CV/profile against one external offer (URL, file, or text) via the critique subgraph. |
 | `draft_application` | Yes | Drafts a tailored cover letter, recruiter email, and LinkedIn message with self-critique. |
 | `analyze_skill_gaps` | Yes | Analyzes skill gaps across target offers and generates CV bullet rewrites plus an upskilling roadmap. |
+| `research_company` | Optional | Searches public company info via free DuckDuckGo search (no API key), with optional LLM synthesis. |
 | `get_workflow_diagram` | No | Returns the live compiled Mermaid diagram for the main orchestrator or worker subgraph. |
 
 **Precision & Orchestration Flags**

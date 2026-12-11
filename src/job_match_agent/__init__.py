@@ -1,6 +1,10 @@
 """AI-powered candidate-to-job matching assistant."""
 
 from job_match_agent.application_drafter import ApplicationDrafter, DraftCritic
+from job_match_agent.company_researcher import (
+    CompanyResearcher,
+    DuckDuckGoCompanySearcher,
+)
 from job_match_agent.cv_parser import CVProfileParser, PdfTextExtractor
 from job_match_agent.graph import (
     JobMatchChatAgent,
@@ -25,6 +29,9 @@ from job_match_agent.models import (
     ApplicationDraftResult,
     CandidateProfile,
     ChatTurnResult,
+    CompanyResearchBrief,
+    CompanySearchResult,
+    CompanySummaryPayload,
     CritiqueVerdict,
     CVBulletSuggestion,
     JobMatchResult,
@@ -49,8 +56,13 @@ __all__ = [
     "CVProfileParser",
     "CandidateProfile",
     "ChatTurnResult",
+    "CompanyResearchBrief",
+    "CompanyResearcher",
+    "CompanySearchResult",
+    "CompanySummaryPayload",
     "CritiqueVerdict",
     "DraftCritic",
+    "DuckDuckGoCompanySearcher",
     "HimalayasJobSource",
     "JobAgent",
     "JobMatchAgent",

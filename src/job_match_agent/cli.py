@@ -16,6 +16,7 @@ from rich.table import Table
 
 from job_match_agent import __version__
 from job_match_agent.application_drafter import ApplicationDrafter
+from job_match_agent.company_researcher import CompanyResearcher
 from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph import (
     TOOL_CATALOG,
@@ -35,6 +36,7 @@ from job_match_agent.llm_client import (
 from job_match_agent.models import (
     ApplicationDraftResult,
     CandidateProfile,
+    CompanyResearchBrief,
     JobMatchResult,
     LLMSettings,
     SkillGapReport,
@@ -340,6 +342,44 @@ class JobAgentCLI:
             help="Optional path to save the skill-gap report as JSON.",
         )
         self._add_llm_override_args(improve_parser)
+
+        research_parser = subparsers.add_parser(
+            "research",
+            help=(
+                "Research a hiring company via free DuckDuckGo search with "
+                "optional LLM synthesis."
+            ),
+        )
+        research_parser.add_argument(
+            "--company",
+            type=str,
+            required=True,
+            help="Target hiring company name to research.",
+        )
+        research_parser.add_argument(
+            "--focus",
+            type=str,
+            default="products engineering tech stack",
+            help="Search focus keywords (default: products engineering tech stack).",
+        )
+        research_parser.add_argument(
+            "--max-results",
+            type=int,
+            default=5,
+            help="Maximum number of DuckDuckGo search results (default: 5).",
+        )
+        research_parser.add_argument(
+            "--summarize",
+            action="store_true",
+            help="Synthesize overview and highlights using the active LLM.",
+        )
+        research_parser.add_argument(
+            "--output-json",
+            type=Path,
+            default=None,
+            help="Optional path to save the company research brief as JSON.",
+        )
+        self._add_llm_override_args(research_parser)
 
         graph_parser = subparsers.add_parser(
             "graph",
@@ -1222,6 +1262,80 @@ class JobAgentCLI:
             )
         return 0
 
+    def _render_company_research(self, brief: CompanyResearchBrief) -> None:
+        """Render a DuckDuckGo company research brief and source table in Rich.
+
+        Args:
+            brief: Completed ``CompanyResearchBrief`` to display.
+        """
+        highlights = "\n".join(f"• {item}" for item in brief.key_highlights) or "None"
+        signals = ", ".join(brief.tech_signals) or "None detected"
+        summary = Table(show_header=False, box=None)
+        summary.add_row("[bold cyan]Company[/bold cyan]", brief.company)
+        summary.add_row("[bold cyan]Query[/bold cyan]", brief.query)
+        summary.add_row("[bold cyan]Tech Signals[/bold cyan]", signals)
+        summary.add_row(
+            "[bold cyan]LLM Summary[/bold cyan]",
+            "Yes" if brief.used_llm_summary else "No (retrieval only)",
+        )
+        summary.add_row("[bold cyan]Overview[/bold cyan]", brief.overview)
+        summary.add_row("[bold cyan]Highlights[/bold cyan]", highlights)
+        self._console.print(Panel(summary, title="Company Research Brief"))
+
+        sources_table = Table(title="DuckDuckGo Sources")
+        sources_table.add_column("Title", style="bold cyan")
+        sources_table.add_column("Source")
+        sources_table.add_column("URL")
+        sources_table.add_column("Snippet")
+        for src in brief.sources:
+            sources_table.add_row(
+                src.title,
+                src.source,
+                src.url or "-",
+                src.snippet,
+            )
+        self._console.print(sources_table)
+
+    def _run_research(self, args: argparse.Namespace) -> int:
+        """Execute the research subcommand via ``CompanyResearcher``.
+
+        Args:
+            args: Parsed CLI arguments for ``research``.
+
+        Returns:
+            Process exit code (``0`` on success).
+        """
+        llm_client: SupportsJsonCompletion | None = None
+        if args.summarize:
+            settings = self._resolve_settings(args)
+            llm_client = self._llm_client or LangChainOpenAIClient(settings=settings)
+
+        self._console.print(
+            f"[dim]Researching '{args.company}' via DuckDuckGo...[/dim]"
+        )
+        researcher = CompanyResearcher(llm_client=llm_client)
+        brief = researcher.research(
+            company=args.company,
+            focus=args.focus,
+            max_results=args.max_results,
+            summarize=args.summarize,
+        )
+        for warning in brief.warnings:
+            self._console.print(f"[yellow]Warning ({warning})[/yellow]")
+
+        self._render_company_research(brief)
+
+        if args.output_json:
+            args.output_json.parent.mkdir(parents=True, exist_ok=True)
+            args.output_json.write_text(
+                json.dumps(brief.model_dump(), indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            self._console.print(
+                f"[green]Saved company research to {args.output_json}[/green]"
+            )
+        return 0
+
     def _run_graph(self, args: argparse.Namespace) -> int:
         """Render or export the compiled LangGraph Mermaid diagram.
 
@@ -1361,6 +1475,8 @@ class JobAgentCLI:
                 return self._run_draft(args)
             if args.command == "improve-cv":
                 return self._run_improve_cv(args)
+            if args.command == "research":
+                return self._run_research(args)
             if args.command == "match":
                 return self._run_match(args)
             if args.command == "graph":

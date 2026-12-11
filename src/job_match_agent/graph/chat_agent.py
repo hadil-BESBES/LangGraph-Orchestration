@@ -34,6 +34,7 @@ _FRIENDLY_TOOL_LABELS: dict[str, str] = {
     "analyze_skill_gaps": (
         "Analyze skill gaps, suggest CV improvements, and build an upskilling roadmap"
     ),
+    "research_company": ("Research a company (products, tech stack, and recent news)"),
     "get_workflow_diagram": "Show the workflow diagram",
 }
 
@@ -42,8 +43,9 @@ _SYSTEM_PROMPT = (
     "orchestration engine. Use the available tools whenever the user asks to list "
     "job boards, search offers, parse a CV PDF, match/rank jobs, compare a CV to "
     "a single offer, draft a cover letter or outreach message, analyze skill gaps "
-    "or tailor a CV, or inspect the workflow diagram. Be concise, accurate, and "
-    "never invent scores or job listings that were not returned by a tool."
+    "or tailor a CV, research a hiring company, or inspect the workflow diagram. "
+    "Be concise, accurate, and never invent scores or job listings that were not "
+    "returned by a tool."
 )
 
 
