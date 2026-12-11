@@ -46,9 +46,10 @@ Follow these conventions when building or extending workflows in
 
 - Define explicit, self-describing `@tool` wrappers in `src/job_match_agent/graph/tools.py`
   (`TOOL_CATALOG` + `build_agent_tools(llm_client, settings, orchestrator)`), clearly
-  separating metadata/retrieval-only tools (`list_job_sources`, `search_job_offers`,
-  `get_workflow_diagram`) from LLM-backed tools (`import_cv_profile`,
-  `match_and_rank_jobs`, `compare_cv_to_offer`).
+  separating metadata/retrieval-only tools (`list_job_sources`, `search_job_offers`)
+  from LLM-backed and hybrid tools (`import_cv_profile`, `match_and_rank_jobs`,
+  `compare_cv_to_offer`, `draft_application`, `analyze_skill_gaps`,
+  `research_company`, `check_cv_ats`).
 - Expose multi-turn interactive conversation via `JobMatchChatAgent` in
   `src/job_match_agent/graph/chat_agent.py` using `StateGraph(MessagesState)`,
   `ToolNode`, `tools_condition`, `InMemorySaver`, and an Ollama-safe fallback when

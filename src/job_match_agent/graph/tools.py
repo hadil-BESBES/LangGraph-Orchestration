@@ -105,14 +105,6 @@ TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
         ),
         uses_llm=False,
     ),
-    ToolDescriptor(
-        name="get_workflow_diagram",
-        description=(
-            "Returns the compiled LangGraph Mermaid diagram for the main "
-            "orchestrator or the evaluation/self-critique worker subgraph."
-        ),
-        uses_llm=False,
-    ),
 )
 
 
@@ -750,19 +742,6 @@ def build_agent_tools(
 
         return {"report": report.model_dump(), "saved_to": saved_to}
 
-    @tool
-    def get_workflow_diagram(include_worker: bool = False) -> str:
-        """Return the compiled LangGraph workflow diagram in Mermaid format.
-
-        Args:
-            include_worker: When ``True``, return the self-critique worker subgraph
-                diagram instead of the top-level orchestrator diagram.
-
-        Returns:
-            Mermaid flowchart definition string.
-        """
-        return active_orchestrator.render_mermaid(include_worker=include_worker)
-
     return [
         list_job_sources,
         search_job_offers,
@@ -773,5 +752,4 @@ def build_agent_tools(
         analyze_skill_gaps,
         research_company,
         check_cv_ats,
-        get_workflow_diagram,
     ]
