@@ -121,7 +121,6 @@ Inspect active settings, extract structured profiles from PDF CVs, or run multi-
 | `analyze_skill_gaps` | Yes | Analyzes skill gaps across target offers and generates CV bullet rewrites plus an upskilling roadmap. |
 | `research_company` | Optional | Searches public company info via free DuckDuckGo search (no API key), with optional LLM synthesis. |
 | `check_cv_ats` | Optional | Audits a CV PDF for ATS compatibility (0–100% score, section/keyword checks, and fixes). |
-| `get_workflow_diagram` | No | Returns the live compiled Mermaid diagram for the main orchestrator or worker subgraph. |
 
 **Precision & Orchestration Flags**
 
