@@ -304,3 +304,79 @@ class ApplicationDraftResult(BaseModel):
     key_talking_points: list[str] = Field(default_factory=list)
     critique_notes: str = Field(default="")
     draft_attempts: int = Field(default=1, ge=1)
+
+
+class CVBulletSuggestion(BaseModel):
+    """Tailored CV bullet rewrite addressing a specific target skill.
+
+    Attributes:
+        target_skill (str): Target role skill or requirement addressed.
+        suggested_bullet (str): Action-oriented resume bullet suggestion.
+        rationale (str): Brief explanation of why the rewrite boosts alignment.
+    """
+
+    target_skill: str = Field(min_length=1)
+    suggested_bullet: str = Field(min_length=1)
+    rationale: str = Field(default="")
+
+
+class RoadmapMilestone(BaseModel):
+    """Weekly upskilling milestone inside a personalized skill-gap roadmap.
+
+    Attributes:
+        week (str): Timeframe label (for example, ``Week 1`` or ``Weeks 1-2``).
+        focus_skill (str): Primary skill or technology targeted in this phase.
+        action_items (list[str]): Concrete study or hands-on implementation tasks.
+        deliverable (str): Tangible portfolio or proof artifact to complete.
+    """
+
+    week: str = Field(min_length=1)
+    focus_skill: str = Field(min_length=1)
+    action_items: list[str] = Field(min_length=1)
+    deliverable: str = Field(min_length=1)
+
+
+class SkillGapPayload(BaseModel):
+    """Validated JSON payload returned by the LLM for CV tailoring & roadmaps.
+
+    Attributes:
+        priority_missing_skills (list[str]): Highest-impact missing skills.
+        transferable_strengths (list[str]): Existing skills transferring cleanly.
+        cv_bullet_suggestions (list[CVBulletSuggestion]): Tailored CV rewrites.
+        upskilling_roadmap (list[RoadmapMilestone]): Prioritized weekly roadmap.
+        executive_summary (str): Concise strategic summary of CV positioning.
+    """
+
+    priority_missing_skills: list[str] = Field(default_factory=list)
+    transferable_strengths: list[str] = Field(default_factory=list)
+    cv_bullet_suggestions: list[CVBulletSuggestion] = Field(default_factory=list)
+    upskilling_roadmap: list[RoadmapMilestone] = Field(default_factory=list)
+    executive_summary: str = Field(min_length=1)
+
+
+class SkillGapReport(BaseModel):
+    """Complete CV tailoring and upskilling roadmap report with critique notes.
+
+    Attributes:
+        candidate_name (str): Candidate name from the source profile.
+        target_roles (list[str]): Target job titles and companies analyzed.
+        timeframe_weeks (int): Target roadmap horizon in weeks (1-24).
+        priority_missing_skills (list[str]): Highest-impact missing skills.
+        transferable_strengths (list[str]): Existing skills transferring cleanly.
+        cv_bullet_suggestions (list[CVBulletSuggestion]): Tailored CV rewrites.
+        upskilling_roadmap (list[RoadmapMilestone]): Prioritized weekly roadmap.
+        executive_summary (str): Concise strategic summary of CV positioning.
+        critique_notes (str): Verdict feedback recorded by ``SkillGapCritic``.
+        analysis_attempts (int): Number of analysis attempts performed.
+    """
+
+    candidate_name: str = Field(min_length=1)
+    target_roles: list[str] = Field(default_factory=list)
+    timeframe_weeks: int = Field(default=4, ge=1, le=24)
+    priority_missing_skills: list[str] = Field(default_factory=list)
+    transferable_strengths: list[str] = Field(default_factory=list)
+    cv_bullet_suggestions: list[CVBulletSuggestion] = Field(default_factory=list)
+    upskilling_roadmap: list[RoadmapMilestone] = Field(default_factory=list)
+    executive_summary: str = Field(min_length=1)
+    critique_notes: str = Field(default="")
+    analysis_attempts: int = Field(default=1, ge=1)

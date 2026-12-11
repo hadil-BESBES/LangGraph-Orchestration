@@ -20,9 +20,11 @@ from job_match_agent.llm_client import SupportsJsonCompletion
 from job_match_agent.models import (
     ApplicationDraftResult,
     LLMSettings,
+    SkillGapReport,
     ToolDescriptor,
 )
 from job_match_agent.offer_loader import SingleOfferLoader
+from job_match_agent.skill_gap_advisor import SkillGapAdvisor
 
 TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
     ToolDescriptor(
@@ -75,6 +77,15 @@ TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
         uses_llm=True,
     ),
     ToolDescriptor(
+        name="analyze_skill_gaps",
+        description=(
+            "Analyzes skill gaps across one or more target job offers and "
+            "produces tailored CV bullet rewrites plus a prioritized upskilling "
+            "roadmap."
+        ),
+        uses_llm=True,
+    ),
+    ToolDescriptor(
         name="get_workflow_diagram",
         description=(
             "Returns the compiled LangGraph Mermaid diagram for the main "
@@ -118,6 +129,41 @@ def _format_draft_markdown(result: ApplicationDraftResult) -> str:
         f"## Cover Letter\n{result.cover_letter}\n\n"
         f"## Recruiter Email\n{result.recruiter_email}\n\n"
         f"## LinkedIn Message\n{result.linkedin_message}\n"
+    )
+
+
+def _format_skill_gap_markdown(report: SkillGapReport) -> str:
+    """Format a ``SkillGapReport`` as a readable Markdown report.
+
+    Args:
+        report: Completed CV tailoring and upskilling roadmap report.
+
+    Returns:
+        Markdown-formatted text summarizing gaps, CV bullets, and roadmap.
+    """
+    roles = ", ".join(report.target_roles) or "Target Roles"
+    missing = ", ".join(report.priority_missing_skills) or "None"
+    strengths = ", ".join(report.transferable_strengths) or "None"
+    bullets = "\n".join(
+        f"- **{item.target_skill}:** {item.suggested_bullet}"
+        + (f" _({item.rationale})_" if item.rationale else "")
+        for item in report.cv_bullet_suggestions
+    )
+    roadmap_lines = "\n".join(
+        f"- **{step.week} ({step.focus_skill}):** "
+        + "; ".join(step.action_items)
+        + f" — Deliverable: {step.deliverable}"
+        for step in report.upskilling_roadmap
+    )
+    return (
+        f"# CV Tailoring & Skill-Gap Roadmap — {report.candidate_name}\n\n"
+        f"**Target Roles:** {roles}  \n"
+        f"**Horizon:** {report.timeframe_weeks} weeks\n\n"
+        f"## Executive Summary\n{report.executive_summary}\n\n"
+        f"**Transferable Strengths:** {strengths}\n\n"
+        f"**Priority Missing Skills:** {missing}\n\n"
+        f"## Suggested CV Bullet Rewrites\n{bullets or '- None'}\n\n"
+        f"## Upskilling Roadmap\n{roadmap_lines or '- None'}\n"
     )
 
 
@@ -429,6 +475,90 @@ def build_agent_tools(
         return {"draft": result.model_dump(), "saved_to": saved_to}
 
     @tool
+    def analyze_skill_gaps(
+        profile_path: str = "examples/candidate_profile.json",
+        cv_path: str | None = None,
+        offer_url: str | None = None,
+        offer_file: str | None = None,
+        offer_text: str | None = None,
+        jobs_path: str = "examples/sample_jobs.json",
+        live: bool = False,
+        sources: str = "all",
+        keyword: str | None = None,
+        limit: int = 3,
+        timeframe_weeks: int = 4,
+        max_retries: int = 2,
+        output_path: str | None = None,
+    ) -> dict[str, object]:
+        """Analyze skill gaps across target offers and suggest CV improvements.
+
+        Args:
+            profile_path: Path to candidate profile JSON (used when ``cv_path`` is
+                omitted).
+            cv_path: Optional path to a PDF CV file overriding ``profile_path``.
+            offer_url: Optional external URL for a single target job offer.
+            offer_file: Optional local file path for a single target job offer.
+            offer_text: Optional inline text for a single target job offer.
+            jobs_path: Local job offers JSON path when no single offer is passed.
+            live: When ``True``, fetch live offers across public boards.
+            sources: Comma-separated live board names or ``"all"``.
+            keyword: Optional keyword filter for live job feeds.
+            limit: Maximum number of target offers to include (default: ``3``).
+            timeframe_weeks: Roadmap horizon in weeks (default: ``4``).
+            max_retries: Maximum self-critique retry attempts (default: ``2``).
+            output_path: Optional path to save the report (``.json`` or Markdown).
+
+        Returns:
+            Dictionary containing the serialized ``report`` and ``saved_to`` path.
+        """
+        if cv_path:
+            profile = CVProfileParser(llm_client=llm_client).parse_pdf(Path(cv_path))
+        else:
+            profile = ProfileLoader().load(Path(profile_path))
+
+        loader = SingleOfferLoader()
+        if offer_url:
+            jobs = [loader.load_from_url(offer_url)]
+        elif offer_file:
+            jobs = [loader.load_from_file(Path(offer_file))]
+        elif offer_text:
+            jobs = [loader.from_text(offer_text)]
+        elif live:
+            source_list = _split_csv_arg(sources) or ["all"]
+            aggregator = MultiSourceJobAggregator.from_names(source_list)
+            jobs = aggregator.fetch_jobs(
+                keyword=keyword,
+                profile=profile,
+                limit=limit,
+            )
+        else:
+            jobs = JsonJobSource().load_jobs(Path(jobs_path), limit=limit)
+
+        advisor = SkillGapAdvisor(llm_client=llm_client)
+        report = advisor.analyze(
+            profile=profile,
+            jobs=jobs,
+            timeframe_weeks=timeframe_weeks,
+            max_retries=max_retries,
+        )
+
+        saved_to: str | None = None
+        if output_path:
+            dest = Path(output_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.suffix.lower() == ".json":
+                dest.write_text(
+                    json.dumps(report.model_dump(), indent=2, ensure_ascii=False)
+                    + "\n",
+                    encoding="utf-8",
+                )
+            else:
+                dest.write_text(_format_skill_gap_markdown(report), encoding="utf-8")
+            saved_to = str(dest)
+
+        return {"report": report.model_dump(), "saved_to": saved_to}
+
+    @tool
     def get_workflow_diagram(include_worker: bool = False) -> str:
         """Return the compiled LangGraph workflow diagram in Mermaid format.
 
@@ -448,5 +578,6 @@ def build_agent_tools(
         match_and_rank_jobs,
         compare_cv_to_offer,
         draft_application,
+        analyze_skill_gaps,
         get_workflow_diagram,
     ]
