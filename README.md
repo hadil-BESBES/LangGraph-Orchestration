@@ -1,10 +1,10 @@
-<!-- Hidden until Phase 5 GitHub Actions workflow is live:
+<!-- CI Status Badge:
 [![CI](https://github.com/hadil-BESBES/LangGraph-Orchestration/actions/workflows/ci.yml/badge.svg)](https://github.com/hadil-BESBES/LangGraph-Orchestration/actions/workflows/ci.yml)
 -->
 
 <div align="center">
-  <h1>job-match-agent</h1>
-  <p><b>Tailored AI Job Search & Candidate Profile Matching System</b></p>
+  <h1>Job-Search-Agent</h1>
+  <p><b>LangGraph-Orchestrated AI Career & Job-Search Assistant</b></p>
 
   [![Python](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
   [![LangGraph](https://img.shields.io/badge/LangGraph-Orchestrated-1C3C3C?style=flat&logo=langchain)](https://langchain-ai.github.io/langgraph/)
@@ -17,24 +17,50 @@
 
 <br/>
 
-`job-match-agent` is an end-to-end **LangGraph-orchestrated** AI job-hunting assistant built to parse candidate profiles and match, self-critique, score, and rank job offers with precision. It combines **parallel `Send` fan-out**, a **self-critique/retry subgraph**, and optional **human-in-the-loop (HITL) checkpointing** (`InMemorySaver` + `interrupt()`) to surface the strongest opportunities and draft tailored application pitches.
+**Job-Search-Agent** is an end-to-end **LangGraph-orchestrated** AI job-search assistant built to parse your CV, audit ATS compatibility (`0–100%`), discover live roles across **5 free zero-API-key job boards**, score and rank opportunities with self-critique retries, research hiring companies, map skill-gap upskilling roadmaps, and draft tailored cover letters and outreach—without inventing anything about you.
 
-Whether you pass a structured JSON profile or drop in a raw `cv.pdf`, it runs seamlessly against **100% local models** (via Ollama) and **Bring-Your-Own-Key (BYOK) cloud providers** (OpenAI, Groq, OpenRouter, Mistral) through `LangChainOpenAIClient` (`ChatOpenAI` with Ollama-safe JSON fallback).
+Run it **100% locally** with Ollama (`gemma4:e4b`) or connect any **Bring-Your-Own-Key (BYOK)** OpenAI-compatible cloud provider (OpenAI, Groq, OpenRouter, Mistral).
+
+---
+
+## Table of Contents
+
+- [Key Features](#key-features)
+- [How It Works (Local & BYOK)](#how-it-works-local--byok)
+- [Architecture Pipeline](#architecture-pipeline)
+- [Quick Start](#quick-start)
+- [Interactive Agent Tools (`@tool`)](#interactive-agent-tools-tool)
+- [CLI Commands & Common Examples](#cli-commands--common-examples)
+- [Project Structure](#project-structure)
+- [Configuration](#configuration)
+- [Data & Services](#data--services)
+- [What It Won't Do](#what-it-wont-do)
+- [Quality, Testing & DevSecOps](#quality-testing--devsecops)
+- [Troubleshooting](#troubleshooting)
+- [License](#license)
+
+---
 
 ## Key Features
 
-- **Stateful LangGraph Orchestration:** Coordinates `ingest_profile`, mode-based routing (`acquire_jobs` vs `load_single_offer`), `human_review_gate`, parallel `Send` worker fan-out, and `rank_and_filter` inside a compiled `StateGraph`.
-- **Self-Critique & Retry Subgraph:** Each worker executes `evaluate_offer -> critique_evaluation` and loops back with actionable revision feedback (up to `--max-retries`) on JSON/schema errors or skill/score inconsistencies.
-- **Human-in-the-Loop Checkpointing:** Compile with `InMemorySaver` and run with `--interactive` to pause at `human_review_gate`, inspect candidate offers, choose which jobs to evaluate, and resume via `Command(resume=...)`.
-- **Two-Stage Matching Funnel:** Stage 1 aggregates and pre-ranks live job feeds from **5 free zero-API-key boards** (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`) across skills, domains, locations, and `3x`-weighted contract types (`CDI`, `CDD`); Stage 2 runs constrained LLM scoring (`0–100`) with skill-gap analysis and tailored pitches.
-- **Dual AI Protocol (Local & BYOK via `ChatOpenAI`):** Driven strictly by environment variables (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`) with automatic fallback from `with_structured_output(..., method="json_mode")` to raw `invoke()` + `extract_json_object()`.
-- **PDF CV Ingestion (`pypdf` + Deterministic Enrichment):** Extracts raw text from any `cv.pdf`, structures candidate metadata via LLM, and deterministically captures sought contract types (`CDI`, `CDD`, `Stage`, `Alternance`, `Freelance`, `Full-time`) as high-priority search keywords.
-- **Multi-Criteria Precision Matching:** Evaluates alignment across technical skills, target domains (`AI`, `SaaS`, `FinTech`), contract types, seniority level (*niveau*), work modes (`Remote`, `Hybrid`, `On-site`), preferred locations, and career interests.
-- **Constrained JSON Generation & Fallback:** Uses low-variance sampling (`temperature=0.2`) and `response_format={"type": "json_object"}` with automatic retry fallback for strict minimal OpenAI-compatible proxies.
-- **Strict Data Contracts (`Pydantic` v2):** Validates candidate profiles, job postings, runtime settings, and LLM outputs end-to-end with zero untyped dictionaries across module boundaries.
-- **Object-Oriented Architecture & Dependency Injection:** Decoupled classes (`OpenAICompatibleClient`, `CVProfileParser`, `ArbeitnowJobSource`, `JobMatchAgent`, `JobAgentCLI`) enable fast offline unit testing without live API keys.
-- **Wave Terminal Live Streaming:** Rich CLI tables and pitch panels mirror ANSI output to `.cache/live_terminal.log` for real-time terminal monitoring while keeping `*.pdf`, `*.local.json`, and `.env` gitignored.
-- **DevSecOps & Agentic Guardrails:** Managed with `uv`, formatted with `black`, linted with `ruff`, tested with `pytest`, scanned by `pre-commit` + `betterleaks`, and guided by `AGENTS.md` + modular skills in `.agents/skills/`.
+- **Stateful LangGraph Orchestration:** Coordinates `ingest_profile`, mode-based routing (`acquire_jobs` vs `load_single_offer`), optional human-in-the-loop (HITL) `interrupt()` review, parallel `Send` worker fan-out, and `rank_and_filter` inside a compiled `StateGraph`.
+- **Self-Critique & Automatic Retry Loops:** Dedicated LangGraph subgraphs (`evaluate_offer <-> critique_evaluation`, `generate_draft <-> critique_draft`, `analyze_gaps <-> critique_report`, `generate_coaching <-> critique_coaching`) catch malformed JSON, unfilled placeholders, and score/skill contradictions automatically.
+- **9 Focused LangGraph `@tool` Capabilities + Interactive Chat:** Talk naturally via `uv run job-agent chat` (`MessagesState` + `ToolNode` + `InMemorySaver`) or invoke any capability directly from the CLI.
+- **Hybrid ATS CV Compatibility Checker (`0–100%`):** Combines objective `pypdf` checks (parseability, length, contact signals, English/French ATS sections, formatting metrics, and optional offer keyword match `%`) with optional LLM coaching fixes.
+- **5 Free Zero-Key Live Job Boards:** Aggregates, cleans HTML, deduplicates, and pre-ranks offers from `Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, and `RemoteOK` with `3x`-weighted contract matching (`CDI`, `CDD`, `Full-time`, `Internship`).
+- **Free DuckDuckGo Company Research:** Gathers public company info and detects engineering tech signals with zero API keys (and optional `--summarize` LLM synthesis).
+- **Strict Pydantic v2 Contracts & DevSecOps Guardrails:** Typed models end-to-end, `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstring enforcement), `pytest` (74 offline tests), `pre-commit` + `betterleaks`, and GitHub Actions CI.
+
+---
+
+## How It Works (Local & BYOK)
+
+**Job-Search-Agent** runs seamlessly in two AI modes through `LangChainOpenAIClient` (`ChatOpenAI` with automatic Ollama-safe JSON fallback):
+
+- **Local Mode (Default — Free & Private):** Runs against local Ollama (`http://localhost:11434/v1`, default `gemma4:e4b`). Your CV and drafts never leave your machine when working with local JSON offers or deterministic `--no-llm` ATS audits.
+- **BYOK Cloud Mode:** Point `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL` in `.env` to OpenAI, Groq, OpenRouter, or Mistral for faster parallel `Send` fan-out and native tool calling.
+
+---
 
 ## Architecture Pipeline
 
@@ -51,112 +77,218 @@ flowchart TD
     RANK --> END([END])
 ```
 
-1. **Ingest and Enrich Profile (`ingest_profile`):** Parses `CandidateProfile` from JSON or extracts raw PDF pages via `pypdf`, normalizing sought contracts (`CDI`, `CDD`) and promoting them into active search keywords.
-2. **Acquire Job Corpus (`acquire_jobs` / `load_single_offer`):** Loads offline benchmark listings (`JsonJobSource`), aggregates live postings across **5 free APIs** via `MultiSourceJobAggregator`, or parses a single external posting (`SingleOfferLoader`).
-3. **Human Review Gate (`human_review_gate`):** Passes through all candidate offers by default, or pauses via LangGraph `interrupt()` when `--interactive` is enabled so you select specific jobs to evaluate.
-4. **Parallel Fan-Out & Self-Critique (`evaluate_worker`):** Dispatches selected jobs via LangGraph `Send` into a retry-capable worker subgraph (`evaluate_offer` -> `critique_evaluation`) backed by `LangChainOpenAIClient` (`ChatOpenAI`) and `EvaluationCritic`.
-5. **Reduce, Filter, and Render (`rank_and_filter`):** Aggregates results via `operator.add`, filters by `--min-score`, sorts descending, renders Rich tables/panels (mirrored to `.cache/live_terminal.log`), and optionally exports JSON.
+1. **Ingest & Enrich Profile (`ingest_profile`):** Parses `CandidateProfile` from JSON or extracts raw `cv.pdf` text via `pypdf`, normalizing sought contracts (`CDI`, `CDD`) into active search keywords.
+2. **Acquire Job Corpus (`acquire_jobs` / `load_single_offer`):** Loads local benchmark offers, aggregates live postings across **5 free APIs** via `MultiSourceJobAggregator`, or parses a single external posting (`SingleOfferLoader`).
+3. **Human Review Gate (`human_review_gate`):** Passes all candidate offers through by default, or pauses via LangGraph `interrupt()` when `--interactive` is set so you choose which offers to evaluate before resuming with `Command(resume=...)`.
+4. **Parallel Fan-Out & Self-Critique (`evaluate_worker`):** Dispatches approved offers via LangGraph `Send` into retry-capable worker subgraphs (`evaluate_offer <-> critique_evaluation`).
+5. **Reduce, Filter & Render (`rank_and_filter`):** Aggregates results via `operator.add`, filters by `--min-score`, sorts descending, renders Rich tables/panels (mirrored to `.cache/live_terminal.log`), and optionally exports JSON.
+
+---
 
 ## Quick Start
 
-1. **Install dependencies:**
-   ```bash
-   uv sync
-   ```
-2. **Environment Variables:** Create a `.env` file from `.env.example` for Local Ollama or BYOK Cloud.
-   ```env
-   # Local Ollama (default, free)
-   LLM_BASE_URL=http://localhost:11434/v1
-   LLM_API_KEY=ollama
-   LLM_MODEL=gemma4:e4b
-   ```
-3. **Import your PDF CV (optional):**
-   ```bash
-   uv run job-agent import-cv --pdf my_cv.pdf --output my_profile.local.json
-   ```
-4. **Run Job Matching:**
-   ```bash
-   # Match against sample local jobs
-   uv run job-agent match --profile examples/candidate_profile.json --jobs examples/sample_jobs.json
+### 1. Install Dependencies
+```bash
+git clone https://github.com/hadil-BESBES/LangGraph-Orchestration.git
+cd LangGraph-Orchestration
+uv sync
+```
 
-   # Or match live public jobs across all 5 free APIs using precision filters
-   uv run job-agent match --profile my_profile.local.json --live --sources all --contract "CDI,Full-time" --domain "AI,SaaS" --limit 5
-   ```
-5. **Compare Your CV Against Any Single Offer (URL, File, or Text):**
-   ```bash
-   uv run job-agent compare --cv my_cv.pdf --offer-url "https://company.com/careers/ai-engineer"
-   uv run job-agent compare --profile my_profile.local.json --offer-file examples/sample_offer.txt
-   ```
+### 2. Configure Your AI Endpoint (`.env`)
+Copy `.env.example` to `.env` (never commit `.env`):
+```env
+# Local Ollama (default, free)
+LLM_BASE_URL=http://localhost:11434/v1
+LLM_API_KEY=ollama
+LLM_MODEL=gemma4:e4b
+```
 
-## CLI Commands & Precision Flags
+### 3. Start Using the Agent
+```bash
+# Start interactive conversational mode (greets you with all 9 tools)
+uv run job-agent chat
 
-Inspect active settings, extract structured profiles from PDF CVs, or run multi-criteria job matching directly from your terminal (or watch live in Wave Terminal via `tail -f .cache/live_terminal.log`).
+# Check active configuration or inspect all registered @tool capabilities
+uv run job-agent config
+uv run job-agent tools
 
-**Available Commands**
+# Audit your CV for ATS compatibility (0-100%, works even with --no-llm)
+uv run job-agent ats-check --cv my_cv.pdf --no-llm
+
+# Match against local sample offers or live public boards
+uv run job-agent match --profile examples/candidate_profile.json --jobs examples/sample_jobs.json
+uv run job-agent match --profile my_profile.local.json --live --sources all --contract "CDI,Full-time" --limit 5
+```
+
+---
+
+## Interactive Agent Tools (`@tool`)
+
+When you talk to the agent via `uv run job-agent chat` (or invoke tools programmatically via `build_agent_tools()`), LangGraph's `ToolNode` routes your request to one of **9 focused job-search tools**:
+
+| You say | `@tool` | LLM? | What happens |
+|---|---|---|---|
+| *"Which job boards are available?"* | `list_job_sources` | No | Returns the 5 free job boards, masked LLM config, and registered tool metadata. |
+| *"Find remote Python roles"* | `search_job_offers` | No | Fetches and Stage-1 pre-ranks offers across local JSON or the 5 free live APIs (no LLM scoring). |
+| *"Parse my CV PDF"* | `import_cv_profile` | Yes | Extracts text from your PDF CV into a validated `CandidateProfile` JSON (`CDI`/`CDD` aware). |
+| *"Is my CV ATS-friendly?"* | `check_cv_ats` | Optional | Audits parseability, contact signals, EN/FR sections, formatting, and offer keyword `%`, returning a `0–100%` score and concrete fixes. |
+| *"Match and rank jobs for me"* | `match_and_rank_jobs` | Yes | Runs the full LangGraph orchestrator (`Send` fan-out + self-critique retries) and returns ranked matches. |
+| *"How well do I fit this offer?"* | `compare_cv_to_offer` | Yes | Scores your CV/profile against one offer (URL, file, or inline text) via the critique subgraph. |
+| *"Draft a cover letter & LinkedIn DM"* | `draft_application` | Yes | Generates a tailored cover letter, recruiter email, and concise LinkedIn message (`generate_draft <-> critique_draft`). |
+| *"How do I improve my CV for these roles?"* | `analyze_skill_gaps` | Yes | Produces grounded CV bullet rewrites and a weekly upskilling roadmap (`analyze_gaps <-> critique_report`). |
+| *"Research Mistral AI's tech stack"* | `research_company` | Optional | Runs free DuckDuckGo search (HTML + Instant Answer), detects tech signals, and optionally synthesizes a brief. |
+
+---
+
+## CLI Commands & Common Examples
+
+### Available Commands
 
 | Command | Description |
 |---|---|
+| `uv run job-agent chat` | Starts an interactive multi-turn chat session (`JobMatchChatAgent` + `ToolNode`). |
+| `uv run job-agent tools` | Lists all 9 registered LangGraph `@tool` capabilities and LLM usage. |
 | `uv run job-agent config` | Displays resolved `LLM_BASE_URL`, masked `LLM_API_KEY`, `LLM_MODEL`, and `temperature`. |
-| `uv run job-agent import-cv` | Extracts text from a `--pdf` CV, parses `CDI`/`CDD` & skills via LLM, and writes a gitignored JSON profile. |
-| `uv run job-agent compare` | Scores compatibility between a CV (`--cv` or `--profile`) and one offer (`--offer-url`, `--offer-file`, or `--offer-text`). |
-| `uv run job-agent draft` | Drafts a tailored cover letter, recruiter email, and LinkedIn outreach message with self-critique retries. |
-| `uv run job-agent improve-cv` | Analyzes skill gaps across target offers and generates CV bullet rewrites plus an upskilling roadmap. |
-| `uv run job-agent research` | Searches public company info via free DuckDuckGo search (with optional `--summarize` LLM brief). |
-| `uv run job-agent ats-check` | Audits a CV PDF for ATS compatibility (`%` score) and lists concrete fixes (`--no-llm` supported). |
-| `uv run job-agent match` | Runs the LangGraph orchestration pipeline to score, critique, and rank local (`--jobs`) or live (`--live`) offers. |
-| `uv run job-agent graph` | Prints or exports (`--output`) the compiled LangGraph Mermaid diagram (`--subgraph` or `--chat`). |
-| `uv run job-agent tools` | Lists all registered LangGraph `@tool` capabilities and whether each invokes an LLM. |
-| `uv run job-agent chat` | Starts an interactive multi-turn conversational session powered by `JobMatchChatAgent` (`ToolNode`). |
+| `uv run job-agent import-cv` | Extracts text from a `--pdf` CV and saves a gitignored `CandidateProfile` JSON. |
+| `uv run job-agent ats-check` | Audits a CV for ATS compatibility (`0–100%`) and concrete fixes (`--no-llm` supported). |
+| `uv run job-agent match` | Scores, self-critiques, and ranks local (`--jobs`) or live (`--live`) offers (`--interactive` for HITL). |
+| `uv run job-agent compare` | Evaluates your CV/profile against one external offer (`--offer-url`, `--offer-file`, or `--offer-text`). |
+| `uv run job-agent draft` | Drafts a tailored cover letter, recruiter email, and LinkedIn message (`--tone`, `--language`). |
+| `uv run job-agent improve-cv` | Analyzes skill gaps across target offers and generates CV bullet rewrites + weekly roadmap (`--weeks`). |
+| `uv run job-agent research` | Searches public company info via free DuckDuckGo search (`--summarize` for LLM brief). |
+| `uv run job-agent graph` | Developer utility: prints or exports (`--output`) the compiled Mermaid diagram (`--subgraph` or `--chat`). |
 
-### Available `@tool` Capabilities
+### Common Workflows
 
-| Tool | LLM Call | Description |
-|---|---|---|
-| `list_job_sources` | No | Metadata only. Returns available job boards, masked LLM config, and registered tools. |
-| `search_job_offers` | No | Retrieval & Stage-1 pre-ranking only across local JSON or the 5 free live APIs. |
-| `import_cv_profile` | Yes | Extracts text from a PDF CV into a validated `CandidateProfile` JSON (`CDI`/`CDD` aware). |
-| `match_and_rank_jobs` | Yes | Full LangGraph orchestration (`Send` fan-out + self-critique retry loop) returning ranked matches. |
-| `compare_cv_to_offer` | Yes | Scores a CV/profile against one external offer (URL, file, or text) via the critique subgraph. |
-| `draft_application` | Yes | Drafts a tailored cover letter, recruiter email, and LinkedIn message with self-critique. |
-| `analyze_skill_gaps` | Yes | Analyzes skill gaps across target offers and generates CV bullet rewrites plus an upskilling roadmap. |
-| `research_company` | Optional | Searches public company info via free DuckDuckGo search (no API key), with optional LLM synthesis. |
-| `check_cv_ats` | Optional | Audits a CV PDF for ATS compatibility (0–100% score, section/keyword checks, and fixes). |
+```bash
+# 1. Import PDF CV -> Audit ATS compatibility against a target offer
+uv run job-agent import-cv --pdf my_cv.pdf --output my_profile.local.json
+uv run job-agent ats-check --cv my_cv.pdf --offer-file examples/sample_offer.txt --output-json ats.json
 
-**Precision & Orchestration Flags**
+# 2. Interactive HITL job matching (pause to pick which offers to score)
+uv run job-agent match --profile my_profile.local.json --live --sources all --interactive --limit 5
+
+# 3. Research a company -> Draft a tailored cover letter & outreach bundle
+uv run job-agent research --company "Mistral AI" --summarize
+uv run job-agent draft --profile my_profile.local.json --offer-file examples/sample_offer.txt --tone professional
+
+# 4. Generate CV bullet rewrites & a 4-week upskilling roadmap
+uv run job-agent improve-cv --profile my_profile.local.json --jobs examples/sample_jobs.json --weeks 4
+
+# 5. Inspect compiled LangGraph topology
+uv run job-agent graph --output workflow.mmd
+```
+
+### Precision & Orchestration Flags
 
 | Flag | Description |
 |---|---|
-| `--interactive` | Pause at the HITL review gate to pick which candidate jobs to evaluate before fan-out. |
-| `--max-retries <n>` | Maximum self-critique / JSON repair retry attempts per job offer (default: `2`). |
-| `--thread-id <id>` | Checkpoint thread identifier for stateful `InMemorySaver` runs (default: `default`). |
-| `--cv <path>` | Match directly from a PDF CV instead of a JSON `--profile`. |
-| `--live` | Fetch live job postings across free public APIs and pre-rank by profile relevance. |
-| `--sources <csv>` | Select APIs for `--live`: `all`, `arbeitnow`, `remotive`, `jobicy`, `himalayas`, `remoteok`. |
-| `--contract <csv>` | Override sought contract types (e.g., `"CDI,Full-time"`) and promote them into active keywords. |
-| `--domain <csv>` | Override target industry domains (e.g., `"AI,SaaS,FinTech"`). |
-| `--location <csv>` | Override preferred work locations (e.g., `"Paris,Remote"`). |
-| `--level <str>` | Override seniority level / *niveau* (e.g., `"Junior"`, `"Mid-Level"`, `"Senior"`). |
-| `--keywords <csv>` | Override search keywords (`--interests <csv>` overrides career interests). |
-| `--offer-url <url>` | Fetch an external job posting URL (JSON-LD `JobPosting` + HTML fallback) for `compare`. |
-| `--output-json <path>` | Export ranked `JobMatchResult` objects to a formatted JSON file. |
+| `--interactive` | Pause at `human_review_gate` (`interrupt()`) to pick which candidate jobs to evaluate before fan-out. |
+| `--max-retries <n>` | Maximum self-critique / JSON repair retry attempts per subgraph (default: `2`). |
+| `--thread-id <id>` | Checkpoint thread ID for stateful `InMemorySaver` runs (default: `default`). |
+| `--cv <path>` | Load candidate data directly from a PDF CV instead of a JSON `--profile`. |
+| `--live` / `--sources <csv>` | Fetch live jobs from `all`, `arbeitnow`, `remotive`, `jobicy`, `himalayas`, `remoteok`. |
+| `--contract` / `--domain` / `--location` / `--level` | Override sought contract types (`CDI,Full-time`), domains (`AI,SaaS`), locations, or seniority. |
+| `--output-json <path>` | Export structured Pydantic results to a formatted JSON file. |
 
-## Quality & Verification Suite
+---
 
-Validated offline with mocked LLM/HTTP boundaries, strict schema checks, and pre-commit secret scanning.
+## Project Structure
 
-| Check | Tool | Coverage / Note |
+```text
+LangGraph-Orchestration/
+├── pyproject.toml                   # uv dependencies, CLI entrypoint, black & ruff (D/DOC) config
+├── AGENTS.md                        # Engineering, GitOps, security, and skill guardrails
+├── .agents/skills/                  # Reusable workflow skills (git-ops, python-quality, langgraph-orchestration, ...)
+├── .github/workflows/ci.yml         # GitHub Actions CI (DoD, black, ruff, pytest, betterleaks)
+├── examples/                        # Sample candidate profile, local jobs, and offer text
+├── src/job_match_agent/
+│   ├── cli.py                       # Rich CLI runner & Wave Terminal live log mirroring
+│   ├── models.py                    # Strict Pydantic v2 data contracts
+│   ├── llm_client.py                # LangChainOpenAIClient (ChatOpenAI + Ollama-safe fallback)
+│   ├── cv_parser.py                 # PDF text extraction + deterministic CDI/CDD enrichment
+│   ├── ats_checker.py               # Hybrid deterministic + LangGraph ATS CV auditor
+│   ├── job_source.py                # Local JSON loader + 5 free live public job API boards
+│   ├── offer_loader.py              # Single-offer URL (JSON-LD/HTML), file, and text loader
+│   ├── matcher.py                   # Core job evaluation prompt & scoring logic
+│   ├── application_drafter.py       # Self-critique LangGraph cover letter & outreach drafter
+│   ├── skill_gap_advisor.py         # Self-critique LangGraph CV tailoring & roadmap advisor
+│   ├── company_researcher.py        # Free DuckDuckGo HTML + Instant Answer company researcher
+│   └── graph/
+│       ├── state.py                 # TypedDict states + operator.add fan-out reducers
+│       ├── nodes.py                 # Dependency-injected LangGraph nodes & EvaluationCritic
+│       ├── workflow.py              # JobMatchOrchestrator (Send fan-out + HITL + InMemorySaver)
+│       ├── tools.py                 # 9 explicit LangGraph @tool definitions & TOOL_CATALOG
+│       └── chat_agent.py            # JobMatchChatAgent (MessagesState + ToolNode + memory)
+└── tests/                           # 74 offline unit, graph, tool, and repo compliance tests
+```
+
+---
+
+## Configuration
+
+All AI settings are loaded exclusively from environment variables (or CLI flags `--base-url`, `--api-key`, `--model`):
+
+| Variable | Default | Description |
 |---|---|---|
-| **Unit & Repo Tests** | `pytest` | 27 tests covering Pydantic validation, PDF parsing (`CDI`/`CDD`), API pre-ranking, CLI, and repo compliance. |
-| **Code Formatting** | `black` | Enforces consistent 88-character formatting across `src/` and `tests/`. |
-| **Static Linting** | `ruff` | Checks `E`, `F`, `I`, `UP`, and `B` rule sets with zero warnings. |
-| **Secret Protection** | `pre-commit` + `betterleaks` | Blocks API keys, private keys, and `.env` / `*.pdf` / `*.local.json` commits locally. |
+| `LLM_BASE_URL` | `http://localhost:11434/v1` | OpenAI-compatible endpoint URL (Ollama or cloud BYOK). |
+| `LLM_API_KEY` | `ollama` | API key (`ollama` for local, or your cloud provider secret). |
+| `LLM_MODEL` | `gemma4:e4b` | Model identifier served by the endpoint. |
+| `LLM_TEMPERATURE` | `0.2` | Sampling temperature (`0.0–2.0`). |
 
-Run the verification suite:
+---
+
+## Data & Services
+
+Transparency on what talks to what—and what data is sent:
+
+| Service / Target | When Used | What Is Sent |
+|---|---|---|
+| **Local Ollama (`localhost:11434`)** | Default mode | Prompts & CV text stay 100% on your local machine. |
+| **BYOK Cloud LLM** | Only when configured in `.env` / CLI | Candidate profile, CV text, or job offers needed for the command you ran. |
+| **5 Public Job APIs** (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`) | `match --live`, `search_job_offers(live=True)` | Only optional search keywords—never your CV or personal profile. |
+| **DuckDuckGo** (`html.duckduckgo.com`, `api.duckduckgo.com`) | `research` / `research_company` | Only the target company name and focus query—never your CV. |
+| **Local Files (`*.pdf`, `*.local.json`, `.env`, `.cache/`)** | Always | Kept strictly local and gitignored (blocked from commits by `betterleaks`). |
+
+---
+
+## What It Won't Do
+
+- **Never invents credentials or experience** on your CV, cover letters, or skill-gap bullet suggestions.
+- **Never submits applications or sends emails/LinkedIn messages** automatically—it drafts and scores; you review and send.
+- **Never scrapes behind logins or solves CAPTCHAs**—uses official free public job APIs and user-provided offers.
+- **Never commits secrets or personal resumes**—`.env`, `*.pdf`, `*.local.json`, and `.cache/` are gitignored and scanned by `betterleaks`.
+
+---
+
+## Quality, Testing & DevSecOps
+
+Validated offline with mocked LLM/HTTP boundaries, strict Pydantic v2 validation, Google-style docstrings, and pre-commit secret scanning:
+
+| Check | Tool | Coverage / Standard |
+|---|---|---|
+| **Unit, Graph & Repo Tests** | `pytest` | **74 offline tests** covering models, clients, LangGraph orchestration, HITL, retries, all 9 `@tool`s, CLI, and repo compliance. |
+| **Code Formatting** | `black` | 88-character formatting across `src/` and `tests/`. |
+| **Static & Docstring Linting** | `ruff` | `E`, `F`, `I`, `UP`, `B`, `D`, and `DOC` rules (Google-style `Args`/`Returns`/`Attributes`/`Raises`). |
+| **Secret Scanning** | `pre-commit` + `betterleaks` | Blocks API keys, private keys, and sensitive files before every commit. |
+
 ```bash
 uv run pytest -v
-uv run black --check . && uv run ruff check .
+bash .agents/skills/python-quality/scripts/run_quality.sh
+bash .agents/skills/github-actions-ci/scripts/verify_repo_dod.sh
 pre-commit run --all-files
 ```
+
+---
+
+## Troubleshooting
+
+- **Local Ollama connection refused:** Start Ollama with `ollama serve` and verify your model is pulled (`ollama pull gemma4:e4b`), or run `uv run job-agent config` to inspect `LLM_BASE_URL`.
+- **Small local model rejects tool calling in `chat`:** `JobMatchChatAgent` automatically falls back to plain chat with a capability guide; switch to a tool-calling model (or cloud BYOK) for automatic `ToolNode` execution.
+- **ATS check flags a scanned PDF (`High Risk`):** Export your CV as a selectable-text PDF (single-column, standard fonts) rather than a flattened image.
+- **External offer URL fails to parse (JS/login wall):** Copy the posting text into a `.txt` file and pass `--offer-file` or `--offer-text` instead of `--offer-url`.
+
+---
 
 ## License
 

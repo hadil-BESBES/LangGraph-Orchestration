@@ -27,7 +27,7 @@ def test_readme_exists_is_english_and_centered() -> None:
     content = readme_path.read_text(encoding="utf-8")
     assert len(content.strip()) > 0
     assert '<div align="center">' in content
-    assert "<h1>job-match-agent</h1>" in content
+    assert "<h1>Job-Search-Agent</h1>" in content
     for section in (
         "## Key Features",
         "## Architecture Pipeline",
