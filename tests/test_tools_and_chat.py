@@ -53,12 +53,12 @@ class _FakeToolLLM:
 
 
 def test_build_agent_tools_matches_tool_catalog() -> None:
-    """build_agent_tools should expose all 6 tools defined in TOOL_CATALOG."""
+    """build_agent_tools should expose all 7 tools defined in TOOL_CATALOG."""
     tools = build_agent_tools(llm_client=_FakeToolLLM(), settings=LLMSettings())
     names = [tool.name for tool in tools]
     expected = [descriptor.name for descriptor in TOOL_CATALOG]
     assert names == expected
-    assert len(names) == 6
+    assert len(names) == 7
 
 
 def test_list_job_sources_and_search_job_offers_skip_llm() -> None:
@@ -75,7 +75,7 @@ def test_list_job_sources_and_search_job_offers_skip_llm() -> None:
     sources_payload = tools["list_job_sources"].invoke({})
     assert "arbeitnow" in sources_payload["sources"]
     assert sources_payload["llm_config"]["api_key"] == "sk-***"
-    assert len(sources_payload["tools"]) == 6
+    assert len(sources_payload["tools"]) == 7
 
     search_payload = tools["search_job_offers"].invoke(
         {
@@ -201,6 +201,7 @@ def test_chat_agent_executes_tool_node_loop_and_keeps_memory() -> None:
         "- Parse your CV PDF into a validated CandidateProfile",
         "- Match and rank jobs",
         "- Compare your CV to an offer",
+        "- Draft a tailored cover letter, recruiter email, and LinkedIn message",
         "- Show the workflow diagram",
     ):
         assert expected_line in greeting

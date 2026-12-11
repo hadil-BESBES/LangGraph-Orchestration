@@ -15,18 +15,26 @@ from rich.panel import Panel
 from rich.table import Table
 
 from job_match_agent import __version__
+from job_match_agent.application_drafter import ApplicationDrafter
 from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph import (
     TOOL_CATALOG,
     JobMatchChatAgent,
     JobMatchOrchestrator,
 )
+from job_match_agent.job_source import ProfileLoader
 from job_match_agent.llm_client import (
     LangChainOpenAIClient,
     LLMClientError,
     SupportsJsonCompletion,
 )
-from job_match_agent.models import CandidateProfile, JobMatchResult, LLMSettings
+from job_match_agent.models import (
+    ApplicationDraftResult,
+    CandidateProfile,
+    JobMatchResult,
+    LLMSettings,
+)
+from job_match_agent.offer_loader import SingleOfferLoader
 
 LIVE_LOG_PATH = Path(".cache/live_terminal.log")
 
@@ -223,60 +231,7 @@ class JobAgentCLI:
                 "job offer (URL, file, or text)."
             ),
         )
-        compare_parser.add_argument(
-            "--profile",
-            type=Path,
-            default=Path("examples/candidate_profile.json"),
-            help="Path to candidate profile JSON file.",
-        )
-        compare_parser.add_argument(
-            "--cv",
-            type=Path,
-            default=None,
-            help="Optional path to a candidate CV PDF file (overrides --profile).",
-        )
-        compare_parser.add_argument(
-            "--offer-url",
-            type=str,
-            default=None,
-            help="External URL to a single job offer page.",
-        )
-        compare_parser.add_argument(
-            "--offer-file",
-            type=Path,
-            default=None,
-            help="Path to a single job offer file (.txt, .md, or .json).",
-        )
-        compare_parser.add_argument(
-            "--offer-text",
-            type=str,
-            default=None,
-            help="Raw job offer description text provided inline.",
-        )
-        compare_parser.add_argument(
-            "--offer-title",
-            type=str,
-            default=None,
-            help="Optional title override for the provided job offer.",
-        )
-        compare_parser.add_argument(
-            "--offer-company",
-            type=str,
-            default=None,
-            help="Optional company name override for the provided job offer.",
-        )
-        compare_parser.add_argument(
-            "--offer-location",
-            type=str,
-            default=None,
-            help="Optional location override for the provided job offer.",
-        )
-        compare_parser.add_argument(
-            "--offer-contract",
-            type=str,
-            default=None,
-            help="Optional contract type override (e.g., CDI, CDD, Full-time).",
-        )
+        self._add_single_offer_args(compare_parser)
         self._add_profile_override_args(compare_parser)
         self._add_orchestration_args(compare_parser)
         compare_parser.add_argument(
@@ -286,6 +241,41 @@ class JobAgentCLI:
             help="Optional path to save the compatibility report as JSON.",
         )
         self._add_llm_override_args(compare_parser)
+
+        draft_parser = subparsers.add_parser(
+            "draft",
+            help=(
+                "Draft a tailored cover letter, recruiter email, and LinkedIn "
+                "outreach message for a job offer."
+            ),
+        )
+        self._add_single_offer_args(draft_parser)
+        draft_parser.add_argument(
+            "--tone",
+            type=str,
+            default="professional",
+            help="Writing tone for drafted outreach (default: professional).",
+        )
+        draft_parser.add_argument(
+            "--language",
+            type=str,
+            default="English",
+            help="Output language for drafted outreach (default: English).",
+        )
+        draft_parser.add_argument(
+            "--max-retries",
+            type=int,
+            default=2,
+            help="Maximum self-critique/JSON retry attempts (default: 2).",
+        )
+        self._add_profile_override_args(draft_parser)
+        draft_parser.add_argument(
+            "--output-json",
+            type=Path,
+            default=None,
+            help="Optional path to save the generated application draft as JSON.",
+        )
+        self._add_llm_override_args(draft_parser)
 
         graph_parser = subparsers.add_parser(
             "graph",
@@ -326,6 +316,68 @@ class JobAgentCLI:
         self._add_llm_override_args(chat_parser)
 
         return parser
+
+    @staticmethod
+    def _add_single_offer_args(subparser: argparse.ArgumentParser) -> None:
+        """Attach CV/profile and single-offer input flags to a subcommand parser.
+
+        Args:
+            subparser: Subcommand parser receiving profile and offer arguments.
+        """
+        subparser.add_argument(
+            "--profile",
+            type=Path,
+            default=Path("examples/candidate_profile.json"),
+            help="Path to candidate profile JSON file.",
+        )
+        subparser.add_argument(
+            "--cv",
+            type=Path,
+            default=None,
+            help="Optional path to a candidate CV PDF file (overrides --profile).",
+        )
+        subparser.add_argument(
+            "--offer-url",
+            type=str,
+            default=None,
+            help="External URL to a single job offer page.",
+        )
+        subparser.add_argument(
+            "--offer-file",
+            type=Path,
+            default=None,
+            help="Path to a single job offer file (.txt, .md, or .json).",
+        )
+        subparser.add_argument(
+            "--offer-text",
+            type=str,
+            default=None,
+            help="Raw job offer description text provided inline.",
+        )
+        subparser.add_argument(
+            "--offer-title",
+            type=str,
+            default=None,
+            help="Optional title override for the provided job offer.",
+        )
+        subparser.add_argument(
+            "--offer-company",
+            type=str,
+            default=None,
+            help="Optional company name override for the provided job offer.",
+        )
+        subparser.add_argument(
+            "--offer-location",
+            type=str,
+            default=None,
+            help="Optional location override for the provided job offer.",
+        )
+        subparser.add_argument(
+            "--offer-contract",
+            type=str,
+            default=None,
+            help="Optional contract type override (e.g., CDI, CDD, Full-time).",
+        )
 
     @staticmethod
     def _add_profile_override_args(subparser: argparse.ArgumentParser) -> None:
@@ -868,6 +920,105 @@ class JobAgentCLI:
             )
         return 0
 
+    def _render_draft(self, result: ApplicationDraftResult) -> None:
+        """Render a tailored application draft bundle using Rich panels.
+
+        Args:
+            result: Completed ``ApplicationDraftResult`` to display.
+        """
+        points = "\n".join(f"• {pt}" for pt in result.key_talking_points) or "None"
+        header = Table(show_header=False, box=None)
+        header.add_row("[bold cyan]Target Role[/bold cyan]", result.job.title)
+        header.add_row("[bold cyan]Company[/bold cyan]", result.job.company)
+        header.add_row(
+            "[bold cyan]Tone / Language[/bold cyan]",
+            f"{result.tone} | {result.language} (attempts: {result.draft_attempts})",
+        )
+        header.add_row("[bold cyan]Subject Line[/bold cyan]", result.subject_line)
+        header.add_row("[bold cyan]Talking Points[/bold cyan]", points)
+        self._console.print(Panel(header, title="Application Draft Summary"))
+        self._console.print(Panel(result.cover_letter, title="Cover Letter"))
+        self._console.print(Panel(result.recruiter_email, title="Recruiter Email"))
+        self._console.print(Panel(result.linkedin_message, title="LinkedIn Message"))
+
+    def _run_draft(self, args: argparse.Namespace) -> int:
+        """Execute the draft subcommand to generate cover letter and outreach.
+
+        Args:
+            args: Parsed CLI arguments for ``draft``.
+
+        Returns:
+            Process exit code (``0`` on success).
+
+        Raises:
+            ValueError: If none of ``--offer-url``, ``--offer-file``, or
+                ``--offer-text`` is provided.
+        """
+        if not (args.offer_url or args.offer_file or args.offer_text):
+            raise ValueError("Provide --offer-url, --offer-file, or --offer-text.")
+
+        settings = self._resolve_settings(args)
+        client = self._llm_client or LangChainOpenAIClient(settings=settings)
+
+        if args.cv is not None:
+            self._console.print(
+                f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
+            )
+            base_profile = CVProfileParser(llm_client=client).parse_pdf(args.cv)
+        else:
+            base_profile = ProfileLoader().load(args.profile)
+
+        profile = self._apply_profile_overrides(base_profile, args)
+        loader = SingleOfferLoader()
+        if args.offer_url:
+            offer = loader.load_from_url(
+                args.offer_url,
+                title=args.offer_title,
+                company=args.offer_company,
+                location=args.offer_location,
+                contract_type=args.offer_contract,
+            )
+        elif args.offer_file:
+            offer = loader.load_from_file(
+                args.offer_file,
+                title=args.offer_title,
+                company=args.offer_company,
+                location=args.offer_location,
+                contract_type=args.offer_contract,
+            )
+        else:
+            offer = loader.from_text(
+                args.offer_text,
+                title=args.offer_title or "Provided Job Offer",
+                company=args.offer_company or "Provided Company",
+                location=args.offer_location or "Unspecified",
+                contract_type=args.offer_contract or "Unspecified",
+            )
+
+        self._console.print(
+            f"[dim]Drafting application for {offer.title} @ {offer.company}...[/dim]"
+        )
+        drafter = ApplicationDrafter(llm_client=client)
+        result = drafter.draft(
+            profile=profile,
+            job=offer,
+            tone=args.tone,
+            language=args.language,
+            max_retries=args.max_retries,
+        )
+        self._render_draft(result)
+
+        if args.output_json:
+            args.output_json.parent.mkdir(parents=True, exist_ok=True)
+            args.output_json.write_text(
+                json.dumps(result.model_dump(), indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            self._console.print(
+                f"[green]Saved application draft to {args.output_json}[/green]"
+            )
+        return 0
+
     def _run_graph(self, args: argparse.Namespace) -> int:
         """Render or export the compiled LangGraph Mermaid diagram.
 
@@ -1003,6 +1154,8 @@ class JobAgentCLI:
                 return self._run_import_cv(args)
             if args.command == "compare":
                 return self._run_compare(args)
+            if args.command == "draft":
+                return self._run_draft(args)
             if args.command == "match":
                 return self._run_match(args)
             if args.command == "graph":

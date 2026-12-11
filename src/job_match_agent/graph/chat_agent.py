@@ -28,6 +28,9 @@ _FRIENDLY_TOOL_LABELS: dict[str, str] = {
     "import_cv_profile": "Parse your CV PDF into a validated CandidateProfile",
     "match_and_rank_jobs": "Match and rank jobs",
     "compare_cv_to_offer": "Compare your CV to an offer",
+    "draft_application": (
+        "Draft a tailored cover letter, recruiter email, and LinkedIn message"
+    ),
     "get_workflow_diagram": "Show the workflow diagram",
 }
 
@@ -35,8 +38,9 @@ _SYSTEM_PROMPT = (
     "You are an interactive AI job-search assistant powered by a LangGraph "
     "orchestration engine. Use the available tools whenever the user asks to list "
     "job boards, search offers, parse a CV PDF, match/rank jobs, compare a CV to "
-    "a single offer, or inspect the workflow diagram. Be concise, accurate, and "
-    "never invent scores or job listings that were not returned by a tool."
+    "a single offer, draft a cover letter or outreach message, or inspect the "
+    "workflow diagram. Be concise, accurate, and never invent scores or job "
+    "listings that were not returned by a tool."
 )
 
 
