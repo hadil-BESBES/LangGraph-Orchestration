@@ -26,12 +26,17 @@ from job_match_agent.models import (
     CandidateProfile,
     ChatTurnResult,
     CritiqueVerdict,
+    CVBulletSuggestion,
     JobMatchResult,
     JobOffer,
     LLMSettings,
+    RoadmapMilestone,
+    SkillGapPayload,
+    SkillGapReport,
     ToolDescriptor,
 )
 from job_match_agent.offer_loader import SingleOfferLoader
+from job_match_agent.skill_gap_advisor import SkillGapAdvisor, SkillGapCritic
 
 __all__ = [
     "__version__",
@@ -40,6 +45,7 @@ __all__ = [
     "ApplicationDrafter",
     "ArbeitnowJobSource",
     "BaseJobSource",
+    "CVBulletSuggestion",
     "CVProfileParser",
     "CandidateProfile",
     "ChatTurnResult",
@@ -62,7 +68,12 @@ __all__ = [
     "ProfileLoader",
     "RemoteOKJobSource",
     "RemotiveJobSource",
+    "RoadmapMilestone",
     "SingleOfferLoader",
+    "SkillGapAdvisor",
+    "SkillGapCritic",
+    "SkillGapPayload",
+    "SkillGapReport",
     "ToolDescriptor",
     "build_agent_tools",
 ]

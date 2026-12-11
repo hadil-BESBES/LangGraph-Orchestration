@@ -31,6 +31,9 @@ _FRIENDLY_TOOL_LABELS: dict[str, str] = {
     "draft_application": (
         "Draft a tailored cover letter, recruiter email, and LinkedIn message"
     ),
+    "analyze_skill_gaps": (
+        "Analyze skill gaps, suggest CV improvements, and build an upskilling roadmap"
+    ),
     "get_workflow_diagram": "Show the workflow diagram",
 }
 
@@ -38,9 +41,9 @@ _SYSTEM_PROMPT = (
     "You are an interactive AI job-search assistant powered by a LangGraph "
     "orchestration engine. Use the available tools whenever the user asks to list "
     "job boards, search offers, parse a CV PDF, match/rank jobs, compare a CV to "
-    "a single offer, draft a cover letter or outreach message, or inspect the "
-    "workflow diagram. Be concise, accurate, and never invent scores or job "
-    "listings that were not returned by a tool."
+    "a single offer, draft a cover letter or outreach message, analyze skill gaps "
+    "or tailor a CV, or inspect the workflow diagram. Be concise, accurate, and "
+    "never invent scores or job listings that were not returned by a tool."
 )
 
 

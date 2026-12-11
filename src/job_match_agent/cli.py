@@ -22,7 +22,11 @@ from job_match_agent.graph import (
     JobMatchChatAgent,
     JobMatchOrchestrator,
 )
-from job_match_agent.job_source import ProfileLoader
+from job_match_agent.job_source import (
+    JsonJobSource,
+    MultiSourceJobAggregator,
+    ProfileLoader,
+)
 from job_match_agent.llm_client import (
     LangChainOpenAIClient,
     LLMClientError,
@@ -33,8 +37,10 @@ from job_match_agent.models import (
     CandidateProfile,
     JobMatchResult,
     LLMSettings,
+    SkillGapReport,
 )
 from job_match_agent.offer_loader import SingleOfferLoader
+from job_match_agent.skill_gap_advisor import SkillGapAdvisor
 
 LIVE_LOG_PATH = Path(".cache/live_terminal.log")
 
@@ -276,6 +282,64 @@ class JobAgentCLI:
             help="Optional path to save the generated application draft as JSON.",
         )
         self._add_llm_override_args(draft_parser)
+
+        improve_parser = subparsers.add_parser(
+            "improve-cv",
+            help=(
+                "Analyze skill gaps across target offers and generate CV bullet "
+                "rewrites plus an upskilling roadmap."
+            ),
+        )
+        self._add_single_offer_args(improve_parser)
+        improve_parser.add_argument(
+            "--jobs",
+            type=Path,
+            default=Path("examples/sample_jobs.json"),
+            help="Path to local job offers JSON when no single offer is given.",
+        )
+        improve_parser.add_argument(
+            "--live",
+            action="store_true",
+            help="Fetch live offers from free public job APIs.",
+        )
+        improve_parser.add_argument(
+            "--sources",
+            type=str,
+            default="all",
+            help="Comma-separated free job APIs for --live.",
+        )
+        improve_parser.add_argument(
+            "--keyword",
+            type=str,
+            default=None,
+            help="Optional keyword filter when fetching --live job postings.",
+        )
+        improve_parser.add_argument(
+            "--limit",
+            type=int,
+            default=3,
+            help="Maximum number of target offers to analyze (default: 3).",
+        )
+        improve_parser.add_argument(
+            "--weeks",
+            type=int,
+            default=4,
+            help="Target roadmap horizon in weeks (default: 4).",
+        )
+        improve_parser.add_argument(
+            "--max-retries",
+            type=int,
+            default=2,
+            help="Maximum self-critique/JSON retry attempts (default: 2).",
+        )
+        self._add_profile_override_args(improve_parser)
+        improve_parser.add_argument(
+            "--output-json",
+            type=Path,
+            default=None,
+            help="Optional path to save the skill-gap report as JSON.",
+        )
+        self._add_llm_override_args(improve_parser)
 
         graph_parser = subparsers.add_parser(
             "graph",
@@ -1019,6 +1083,145 @@ class JobAgentCLI:
             )
         return 0
 
+    def _render_skill_gap_report(self, report: SkillGapReport) -> None:
+        """Render CV tailoring bullet rewrites and upskilling roadmap in Rich.
+
+        Args:
+            report: Completed ``SkillGapReport`` to display.
+        """
+        roles = ", ".join(report.target_roles) or "Target Roles"
+        missing = ", ".join(report.priority_missing_skills) or "None"
+        strengths = ", ".join(report.transferable_strengths) or "None"
+        summary = Table(show_header=False, box=None)
+        summary.add_row("[bold cyan]Candidate[/bold cyan]", report.candidate_name)
+        summary.add_row("[bold cyan]Target Roles[/bold cyan]", roles)
+        summary.add_row(
+            "[bold cyan]Horizon[/bold cyan]",
+            f"{report.timeframe_weeks} weeks (attempts: {report.analysis_attempts})",
+        )
+        summary.add_row("[bold cyan]Strengths[/bold cyan]", strengths)
+        summary.add_row("[bold cyan]Missing Skills[/bold cyan]", missing)
+        summary.add_row("[bold cyan]Summary[/bold cyan]", report.executive_summary)
+        self._console.print(Panel(summary, title="CV Tailoring & Skill-Gap Summary"))
+
+        bullets_table = Table(title="Suggested CV Bullet Rewrites")
+        bullets_table.add_column("Target Skill", style="bold cyan")
+        bullets_table.add_column("Suggested Bullet")
+        bullets_table.add_column("Rationale")
+        for suggestion in report.cv_bullet_suggestions:
+            bullets_table.add_row(
+                suggestion.target_skill,
+                suggestion.suggested_bullet,
+                suggestion.rationale or "-",
+            )
+        self._console.print(bullets_table)
+
+        roadmap_table = Table(title="Upskilling Roadmap")
+        roadmap_table.add_column("Week", style="bold")
+        roadmap_table.add_column("Focus Skill", style="bold cyan")
+        roadmap_table.add_column("Action Items")
+        roadmap_table.add_column("Deliverable")
+        for milestone in report.upskilling_roadmap:
+            roadmap_table.add_row(
+                milestone.week,
+                milestone.focus_skill,
+                "; ".join(milestone.action_items),
+                milestone.deliverable,
+            )
+        self._console.print(roadmap_table)
+
+    def _run_improve_cv(self, args: argparse.Namespace) -> int:
+        """Execute the improve-cv subcommand for CV tailoring and roadmaps.
+
+        Args:
+            args: Parsed CLI arguments for ``improve-cv``.
+
+        Returns:
+            Process exit code (``0`` on success).
+        """
+        settings = self._resolve_settings(args)
+        client = self._llm_client or LangChainOpenAIClient(settings=settings)
+
+        if args.cv is not None:
+            self._console.print(
+                f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
+            )
+            base_profile = CVProfileParser(llm_client=client).parse_pdf(args.cv)
+        else:
+            base_profile = ProfileLoader().load(args.profile)
+
+        profile = self._apply_profile_overrides(base_profile, args)
+        loader = SingleOfferLoader()
+
+        if args.offer_url:
+            jobs = [
+                loader.load_from_url(
+                    args.offer_url,
+                    title=args.offer_title,
+                    company=args.offer_company,
+                    location=args.offer_location,
+                    contract_type=args.offer_contract,
+                )
+            ]
+        elif args.offer_file:
+            jobs = [
+                loader.load_from_file(
+                    args.offer_file,
+                    title=args.offer_title,
+                    company=args.offer_company,
+                    location=args.offer_location,
+                    contract_type=args.offer_contract,
+                )
+            ]
+        elif args.offer_text:
+            jobs = [
+                loader.from_text(
+                    args.offer_text,
+                    title=args.offer_title or "Provided Job Offer",
+                    company=args.offer_company or "Provided Company",
+                    location=args.offer_location or "Unspecified",
+                    contract_type=args.offer_contract or "Unspecified",
+                )
+            ]
+        elif args.live:
+            aggregator = MultiSourceJobAggregator.from_names(_parse_csv(args.sources))
+            jobs = aggregator.fetch_jobs(
+                keyword=args.keyword,
+                profile=profile,
+                limit=args.limit,
+            )
+        else:
+            jobs = JsonJobSource().load_jobs(args.jobs, limit=args.limit)
+
+        if not jobs:
+            self._console.print(
+                "[yellow]No target job offers found to analyze.[/yellow]"
+            )
+            return 0
+
+        self._console.print(
+            f"[dim]Analyzing skill gaps across {len(jobs)} offer(s)...[/dim]"
+        )
+        advisor = SkillGapAdvisor(llm_client=client)
+        report = advisor.analyze(
+            profile=profile,
+            jobs=jobs,
+            timeframe_weeks=args.weeks,
+            max_retries=args.max_retries,
+        )
+        self._render_skill_gap_report(report)
+
+        if args.output_json:
+            args.output_json.parent.mkdir(parents=True, exist_ok=True)
+            args.output_json.write_text(
+                json.dumps(report.model_dump(), indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            self._console.print(
+                f"[green]Saved skill-gap report to {args.output_json}[/green]"
+            )
+        return 0
+
     def _run_graph(self, args: argparse.Namespace) -> int:
         """Render or export the compiled LangGraph Mermaid diagram.
 
@@ -1156,6 +1359,8 @@ class JobAgentCLI:
                 return self._run_compare(args)
             if args.command == "draft":
                 return self._run_draft(args)
+            if args.command == "improve-cv":
+                return self._run_improve_cv(args)
             if args.command == "match":
                 return self._run_match(args)
             if args.command == "graph":
