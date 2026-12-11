@@ -46,13 +46,15 @@ def test_precommit_config_includes_betterleaks() -> None:
 
 
 def test_pyproject_metadata_and_script_entrypoint() -> None:
-    """Verify pyproject.toml declares package metadata and the job-agent CLI."""
+    """Verify pyproject.toml declares package metadata and CLI/MCP entrypoints."""
     pyproject_path = REPO_ROOT / "pyproject.toml"
     assert pyproject_path.is_file()
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     project = data["project"]
     assert project["name"] == "job-match-agent"
     assert project["scripts"]["job-agent"] == "job_match_agent.cli:main"
+    assert project["scripts"]["job-agent-mcp"] == "job_match_agent.mcp_server:main"
+    assert (REPO_ROOT / "mcp_server.py").is_file()
 
 
 def test_package_version_and_cli_smoke() -> None:

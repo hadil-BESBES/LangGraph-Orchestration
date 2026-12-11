@@ -30,6 +30,7 @@ from job_match_agent.job_source import (
 )
 from job_match_agent.llm_client import LangChainOpenAIClient, OpenAICompatibleClient
 from job_match_agent.matcher import JobMatchAgent
+from job_match_agent.mcp_server import create_mcp_server
 from job_match_agent.models import (
     ApplicationDraftPayload,
     ApplicationDraftResult,
@@ -106,6 +107,7 @@ __all__ = [
     "SkillGapReport",
     "ToolDescriptor",
     "build_agent_tools",
+    "create_mcp_server",
 ]
 
 JobAgent = JobMatchAgent
