@@ -436,3 +436,100 @@ class CompanyResearchBrief(BaseModel):
     sources: list[CompanySearchResult] = Field(default_factory=list)
     used_llm_summary: bool = Field(default=False)
     warnings: list[str] = Field(default_factory=list)
+
+
+class ATSCheckItem(BaseModel):
+    """Single deterministic ATS compatibility audit category result.
+
+    Attributes:
+        category (str): Audited ATS category name.
+        passed (bool): Whether the CV met the category threshold.
+        score_awarded (int): Points earned in this category.
+        max_score (int): Maximum points possible in this category.
+        detail (str): Explanation of detected signals or gaps.
+    """
+
+    category: str = Field(min_length=1)
+    passed: bool
+    score_awarded: int = Field(ge=0)
+    max_score: int = Field(ge=1)
+    detail: str = Field(min_length=1)
+
+
+class ATSRecommendation(BaseModel):
+    """Concrete prioritized recommendation to improve CV ATS compatibility.
+
+    Attributes:
+        priority (str): Severity tier (``high``, ``medium``, or ``low``).
+        category (str): Related ATS category (for example, ``Contact Info``).
+        issue (str): Specific compatibility defect or missing signal.
+        suggested_fix (str): Actionable change to make the CV more ATS-friendly.
+    """
+
+    priority: str = Field(default="medium", min_length=1)
+    category: str = Field(min_length=1)
+    issue: str = Field(min_length=1)
+    suggested_fix: str = Field(min_length=1)
+
+
+class ATSCoachingPayload(BaseModel):
+    """Validated JSON payload returned by an LLM during ATS coaching.
+
+    Attributes:
+        executive_summary (str): Concise overall ATS readiness summary.
+        recommendations (list[ATSRecommendation]): Prioritized actionable fixes.
+    """
+
+    executive_summary: str = Field(min_length=1)
+    recommendations: list[ATSRecommendation] = Field(default_factory=list)
+
+
+class ATSCompatibilityReport(BaseModel):
+    """Complete ATS CV compatibility audit report with percentage score and fixes.
+
+    Attributes:
+        source_file (str): Path or filename of the audited CV document.
+        ats_score_percent (int): Overall ATS compatibility score from 0 to 100.
+        keyword_match_percent (int | None): Optional target-offer keyword match %.
+        page_count (int): Number of pages detected in the CV document.
+        word_count (int): Total extractable word count.
+        detected_sections (list[str]): Standard ATS sections detected.
+        missing_sections (list[str]): Standard ATS sections not found.
+        matched_keywords (list[str]): Target offer keywords found in the CV.
+        missing_keywords (list[str]): Target offer keywords absent from the CV.
+        checks (list[ATSCheckItem]): Per-category deterministic score breakdown.
+        recommendations (list[ATSRecommendation]): Prioritized improvement steps.
+        executive_summary (str): Overall summary of ATS readiness and top fixes.
+        used_llm_coaching (bool): Whether an LLM refined recommendations.
+        critique_notes (str): Self-critique verdict notes when coaching ran.
+        analysis_attempts (int): Number of coaching attempts performed.
+    """
+
+    source_file: str = Field(min_length=1)
+    ats_score_percent: int = Field(ge=0, le=100)
+    keyword_match_percent: int | None = Field(default=None, ge=0, le=100)
+    page_count: int = Field(default=1, ge=0)
+    word_count: int = Field(default=0, ge=0)
+    detected_sections: list[str] = Field(default_factory=list)
+    missing_sections: list[str] = Field(default_factory=list)
+    matched_keywords: list[str] = Field(default_factory=list)
+    missing_keywords: list[str] = Field(default_factory=list)
+    checks: list[ATSCheckItem] = Field(default_factory=list)
+    recommendations: list[ATSRecommendation] = Field(default_factory=list)
+    executive_summary: str = Field(min_length=1)
+    used_llm_coaching: bool = Field(default=False)
+    critique_notes: str = Field(default="")
+    analysis_attempts: int = Field(default=1, ge=1)
+
+    @property
+    def readiness_label(self) -> str:
+        """Human-readable ATS readiness tier derived from ats_score_percent.
+
+        Returns:
+            One of ``ATS-Ready``, ``Needs Polish``, or ``High Risk``.
+        """
+        if self.ats_score_percent >= 80:
+            return "ATS-Ready"
+        if self.ats_score_percent >= 60:
+            return "Needs Polish"
+        return "High Risk"

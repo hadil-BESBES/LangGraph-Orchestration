@@ -1,6 +1,12 @@
 """AI-powered candidate-to-job matching assistant."""
 
 from job_match_agent.application_drafter import ApplicationDrafter, DraftCritic
+from job_match_agent.ats_checker import (
+    ATSCoachingCritic,
+    ATSCompatibilityChecker,
+    CVDocumentReader,
+    DeterministicATSAuditor,
+)
 from job_match_agent.company_researcher import (
     CompanyResearcher,
     DuckDuckGoCompanySearcher,
@@ -27,6 +33,10 @@ from job_match_agent.matcher import JobMatchAgent
 from job_match_agent.models import (
     ApplicationDraftPayload,
     ApplicationDraftResult,
+    ATSCheckItem,
+    ATSCoachingPayload,
+    ATSCompatibilityReport,
+    ATSRecommendation,
     CandidateProfile,
     ChatTurnResult,
     CompanyResearchBrief,
@@ -50,9 +60,16 @@ __all__ = [
     "ApplicationDraftPayload",
     "ApplicationDraftResult",
     "ApplicationDrafter",
+    "ATSCheckItem",
+    "ATSCoachingCritic",
+    "ATSCoachingPayload",
+    "ATSCompatibilityChecker",
+    "ATSCompatibilityReport",
+    "ATSRecommendation",
     "ArbeitnowJobSource",
     "BaseJobSource",
     "CVBulletSuggestion",
+    "CVDocumentReader",
     "CVProfileParser",
     "CandidateProfile",
     "ChatTurnResult",
@@ -61,6 +78,7 @@ __all__ = [
     "CompanySearchResult",
     "CompanySummaryPayload",
     "CritiqueVerdict",
+    "DeterministicATSAuditor",
     "DraftCritic",
     "DuckDuckGoCompanySearcher",
     "HimalayasJobSource",
