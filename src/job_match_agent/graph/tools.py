@@ -9,6 +9,7 @@ from uuid import uuid4
 from langchain_core.tools import BaseTool, tool
 
 from job_match_agent.application_drafter import ApplicationDrafter
+from job_match_agent.company_researcher import CompanyResearcher
 from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph.workflow import JobMatchOrchestrator
 from job_match_agent.job_source import (
@@ -19,6 +20,7 @@ from job_match_agent.job_source import (
 from job_match_agent.llm_client import SupportsJsonCompletion
 from job_match_agent.models import (
     ApplicationDraftResult,
+    CompanyResearchBrief,
     LLMSettings,
     SkillGapReport,
     ToolDescriptor,
@@ -84,6 +86,14 @@ TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
             "roadmap."
         ),
         uses_llm=True,
+    ),
+    ToolDescriptor(
+        name="research_company",
+        description=(
+            "Searches public web info about a hiring company via free "
+            "DuckDuckGo search (no API key), with optional LLM synthesis."
+        ),
+        uses_llm=False,
     ),
     ToolDescriptor(
         name="get_workflow_diagram",
@@ -164,6 +174,34 @@ def _format_skill_gap_markdown(report: SkillGapReport) -> str:
         f"**Priority Missing Skills:** {missing}\n\n"
         f"## Suggested CV Bullet Rewrites\n{bullets or '- None'}\n\n"
         f"## Upskilling Roadmap\n{roadmap_lines or '- None'}\n"
+    )
+
+
+def _format_company_research_markdown(brief: CompanyResearchBrief) -> str:
+    """Format a ``CompanyResearchBrief`` as a readable Markdown report.
+
+    Args:
+        brief: Completed company research brief.
+
+    Returns:
+        Markdown-formatted text summarizing overview, signals, and sources.
+    """
+    signals = ", ".join(brief.tech_signals) or "None detected"
+    highlights = "\n".join(f"- {item}" for item in brief.key_highlights) or "- None"
+    sources = (
+        "\n".join(
+            f"- [{src.title}]({src.url or '#'}) ({src.source}): {src.snippet}"
+            for src in brief.sources
+        )
+        or "- None"
+    )
+    return (
+        f"# Company Research Brief — {brief.company}\n\n"
+        f"**Query:** `{brief.query}`  \n"
+        f"**Tech Signals:** {signals}\n\n"
+        f"## Overview\n{brief.overview}\n\n"
+        f"## Key Highlights\n{highlights}\n\n"
+        f"## Public Sources\n{sources}\n"
     )
 
 
@@ -559,6 +597,54 @@ def build_agent_tools(
         return {"report": report.model_dump(), "saved_to": saved_to}
 
     @tool
+    def research_company(
+        company: str,
+        focus: str = "products engineering tech stack",
+        max_results: int = 5,
+        summarize: bool = False,
+        output_path: str | None = None,
+    ) -> dict[str, object]:
+        """Search public info about a hiring company via free DuckDuckGo search.
+
+        Args:
+            company: Hiring company name to research.
+            focus: Search focus keywords (default: ``products engineering tech stack``).
+            max_results: Maximum number of search references to return.
+            summarize: When ``True``, synthesize highlights with the active LLM.
+            output_path: Optional path to save the brief (``.json`` or Markdown).
+
+        Returns:
+            Dictionary containing the serialized ``brief`` and ``saved_to`` path.
+        """
+        researcher = CompanyResearcher(
+            llm_client=llm_client if summarize else None,
+        )
+        brief = researcher.research(
+            company=company,
+            focus=focus,
+            max_results=max_results,
+            summarize=summarize,
+        )
+
+        saved_to: str | None = None
+        if output_path:
+            dest = Path(output_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.suffix.lower() == ".json":
+                dest.write_text(
+                    json.dumps(brief.model_dump(), indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+            else:
+                dest.write_text(
+                    _format_company_research_markdown(brief),
+                    encoding="utf-8",
+                )
+            saved_to = str(dest)
+
+        return {"brief": brief.model_dump(), "saved_to": saved_to}
+
+    @tool
     def get_workflow_diagram(include_worker: bool = False) -> str:
         """Return the compiled LangGraph workflow diagram in Mermaid format.
 
@@ -579,5 +665,6 @@ def build_agent_tools(
         compare_cv_to_offer,
         draft_application,
         analyze_skill_gaps,
+        research_company,
         get_workflow_diagram,
     ]

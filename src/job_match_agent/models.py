@@ -380,3 +380,59 @@ class SkillGapReport(BaseModel):
     executive_summary: str = Field(min_length=1)
     critique_notes: str = Field(default="")
     analysis_attempts: int = Field(default=1, ge=1)
+
+
+class CompanySearchResult(BaseModel):
+    """Single public search hit describing a hiring company.
+
+    Attributes:
+        title (str): Result title or topic heading.
+        url (str): Clean destination URL for the source page.
+        snippet (str): Concise plain-text summary snippet.
+        source (str): Search backend identifier (for example, ``duckduckgo_html``).
+    """
+
+    title: str = Field(min_length=1)
+    url: str = Field(default="")
+    snippet: str = Field(default="")
+    source: str = Field(default="duckduckgo_html")
+
+
+class CompanySummaryPayload(BaseModel):
+    """Validated JSON payload returned by an LLM when summarizing company data.
+
+    Attributes:
+        overview (str): Concise 2-3 sentence company engineering/product overview.
+        key_highlights (list[str]): Notable product, engineering, or hiring points.
+        tech_signals (list[str]): Technologies and frameworks identified.
+    """
+
+    overview: str = Field(min_length=1)
+    key_highlights: list[str] = Field(default_factory=list)
+    tech_signals: list[str] = Field(default_factory=list)
+
+
+class CompanyResearchBrief(BaseModel):
+    """Complete company research brief grounded in DuckDuckGo search results.
+
+    Attributes:
+        company (str): Researched company name.
+        focus (str): Search focus keywords applied to the query.
+        query (str): Exact search query sent to DuckDuckGo.
+        overview (str): Synthesized or snippet-derived company overview.
+        key_highlights (list[str]): Key takeaways extracted from search hits.
+        tech_signals (list[str]): Detected engineering and AI stack technologies.
+        sources (list[CompanySearchResult]): Retrieved public search references.
+        used_llm_summary (bool): Whether an LLM synthesized the overview.
+        warnings (list[str]): Non-fatal search or synthesis warnings.
+    """
+
+    company: str = Field(min_length=1)
+    focus: str = Field(default="")
+    query: str = Field(min_length=1)
+    overview: str = Field(default="")
+    key_highlights: list[str] = Field(default_factory=list)
+    tech_signals: list[str] = Field(default_factory=list)
+    sources: list[CompanySearchResult] = Field(default_factory=list)
+    used_llm_summary: bool = Field(default=False)
+    warnings: list[str] = Field(default_factory=list)
