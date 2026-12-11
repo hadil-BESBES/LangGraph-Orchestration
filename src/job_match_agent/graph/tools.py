@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from uuid import uuid4
 
 from langchain_core.tools import BaseTool, tool
 
+from job_match_agent.application_drafter import ApplicationDrafter
 from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph.workflow import JobMatchOrchestrator
 from job_match_agent.job_source import (
@@ -15,7 +17,12 @@ from job_match_agent.job_source import (
     ProfileLoader,
 )
 from job_match_agent.llm_client import SupportsJsonCompletion
-from job_match_agent.models import LLMSettings, ToolDescriptor
+from job_match_agent.models import (
+    ApplicationDraftResult,
+    LLMSettings,
+    ToolDescriptor,
+)
+from job_match_agent.offer_loader import SingleOfferLoader
 
 TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
     ToolDescriptor(
@@ -59,6 +66,15 @@ TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
         uses_llm=True,
     ),
     ToolDescriptor(
+        name="draft_application",
+        description=(
+            "Drafts a tailored cover letter, recruiter email, and LinkedIn "
+            "outreach message grounded in your CV and a job offer with "
+            "self-critique."
+        ),
+        uses_llm=True,
+    ),
+    ToolDescriptor(
         name="get_workflow_diagram",
         description=(
             "Returns the compiled LangGraph Mermaid diagram for the main "
@@ -81,6 +97,28 @@ def _split_csv_arg(raw_value: str | None) -> list[str]:
     if not raw_value:
         return []
     return [part.strip() for part in raw_value.split(",") if part.strip()]
+
+
+def _format_draft_markdown(result: ApplicationDraftResult) -> str:
+    """Format an ``ApplicationDraftResult`` as a readable Markdown document.
+
+    Args:
+        result: Completed application draft bundle.
+
+    Returns:
+        Markdown-formatted text containing all drafted sections.
+    """
+    points = "\n".join(f"- {point}" for point in result.key_talking_points) or "- None"
+    return (
+        f"# Application Draft — {result.job.title} @ {result.job.company}\n\n"
+        f"**Candidate:** {result.candidate_name}  \n"
+        f"**Tone:** {result.tone} | **Language:** {result.language}\n\n"
+        f"## Subject Line\n{result.subject_line}\n\n"
+        f"## Key Talking Points\n{points}\n\n"
+        f"## Cover Letter\n{result.cover_letter}\n\n"
+        f"## Recruiter Email\n{result.recruiter_email}\n\n"
+        f"## LinkedIn Message\n{result.linkedin_message}\n"
+    )
 
 
 def build_agent_tools(
@@ -299,6 +337,98 @@ def build_agent_tools(
         return {"result": ranked[0].model_dump()}
 
     @tool
+    def draft_application(
+        profile_path: str = "examples/candidate_profile.json",
+        cv_path: str | None = None,
+        offer_url: str | None = None,
+        offer_file: str | None = None,
+        offer_text: str | None = None,
+        offer_title: str | None = None,
+        offer_company: str | None = None,
+        tone: str = "professional",
+        language: str = "English",
+        max_retries: int = 2,
+        output_path: str | None = None,
+    ) -> dict[str, object]:
+        """Draft a cover letter, recruiter email, and LinkedIn outreach message.
+
+        Args:
+            profile_path: Path to candidate profile JSON (used when ``cv_path`` is
+                omitted).
+            cv_path: Optional path to a PDF CV file overriding ``profile_path``.
+            offer_url: External HTTP/HTTPS URL of the job posting.
+            offer_file: Local file path (``.txt``, ``.md``, or ``.json``) for offer.
+            offer_text: Raw inline job offer description text.
+            offer_title: Optional title override for the job offer.
+            offer_company: Optional company name override for the job offer.
+            tone: Desired writing tone (default: ``"professional"``).
+            language: Output language (default: ``"English"``).
+            max_retries: Maximum self-critique retry attempts (default: ``2``).
+            output_path: Optional path to save the draft (``.json`` or Markdown).
+
+        Returns:
+            Dictionary containing the serialized ``draft`` and ``saved_to`` path.
+
+        Raises:
+            ValueError: If none of ``offer_url``, ``offer_file``, or
+                ``offer_text`` is provided.
+        """
+        if not (offer_url or offer_file or offer_text):
+            raise ValueError(
+                "Provide at least one of offer_url, offer_file, or offer_text."
+            )
+
+        if cv_path:
+            profile = CVProfileParser(llm_client=llm_client).parse_pdf(Path(cv_path))
+        else:
+            profile = ProfileLoader().load(Path(profile_path))
+
+        loader = SingleOfferLoader()
+        if offer_url:
+            job = loader.load_from_url(
+                offer_url,
+                title=offer_title,
+                company=offer_company,
+            )
+        elif offer_file:
+            job = loader.load_from_file(
+                Path(offer_file),
+                title=offer_title,
+                company=offer_company,
+            )
+        else:
+            job = loader.from_text(
+                str(offer_text),
+                title=offer_title or "Provided Job Offer",
+                company=offer_company or "Provided Company",
+            )
+
+        drafter = ApplicationDrafter(llm_client=llm_client)
+        result = drafter.draft(
+            profile=profile,
+            job=job,
+            tone=tone,
+            language=language,
+            max_retries=max_retries,
+        )
+
+        saved_to: str | None = None
+        if output_path:
+            dest = Path(output_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.suffix.lower() == ".json":
+                dest.write_text(
+                    json.dumps(result.model_dump(), indent=2, ensure_ascii=False)
+                    + "\n",
+                    encoding="utf-8",
+                )
+            else:
+                dest.write_text(_format_draft_markdown(result), encoding="utf-8")
+            saved_to = str(dest)
+
+        return {"draft": result.model_dump(), "saved_to": saved_to}
+
+    @tool
     def get_workflow_diagram(include_worker: bool = False) -> str:
         """Return the compiled LangGraph workflow diagram in Mermaid format.
 
@@ -317,5 +447,6 @@ def build_agent_tools(
         import_cv_profile,
         match_and_rank_jobs,
         compare_cv_to_offer,
+        draft_application,
         get_workflow_diagram,
     ]

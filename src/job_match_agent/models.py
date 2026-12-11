@@ -256,3 +256,51 @@ class ChatTurnResult(BaseModel):
     reply: str
     tool_calls_made: list[str] = Field(default_factory=list)
     thread_id: str = Field(default="default", min_length=1)
+
+
+class ApplicationDraftPayload(BaseModel):
+    """Validated JSON payload returned by the LLM for application drafting.
+
+    Attributes:
+        subject_line (str): Concise email subject line for the application.
+        cover_letter (str): Tailored cover letter grounded in candidate skills.
+        recruiter_email (str): Short direct outreach email to a recruiter.
+        linkedin_message (str): Concise LinkedIn connection or InMail note.
+        key_talking_points (list[str]): Highlighted bullet points to emphasize.
+    """
+
+    subject_line: str = Field(min_length=1)
+    cover_letter: str = Field(min_length=1)
+    recruiter_email: str = Field(min_length=1)
+    linkedin_message: str = Field(min_length=1)
+    key_talking_points: list[str] = Field(default_factory=list)
+
+
+class ApplicationDraftResult(BaseModel):
+    """Complete tailored application bundle with self-critique metadata.
+
+    Attributes:
+        job (JobOffer): Target job posting used for drafting.
+        candidate_name (str): Candidate name from the source profile.
+        tone (str): Requested writing tone (for example, ``professional``).
+        language (str): Target output language (for example, ``English``).
+        subject_line (str): Concise email subject line for the application.
+        cover_letter (str): Tailored cover letter grounded in candidate skills.
+        recruiter_email (str): Short direct outreach email to a recruiter.
+        linkedin_message (str): Concise LinkedIn connection or InMail note.
+        key_talking_points (list[str]): Highlighted bullet points to emphasize.
+        critique_notes (str): Verdict feedback recorded by ``DraftCritic``.
+        draft_attempts (int): Number of generation attempts performed.
+    """
+
+    job: JobOffer
+    candidate_name: str = Field(min_length=1)
+    tone: str = Field(default="professional", min_length=1)
+    language: str = Field(default="English", min_length=1)
+    subject_line: str = Field(min_length=1)
+    cover_letter: str = Field(min_length=1)
+    recruiter_email: str = Field(min_length=1)
+    linkedin_message: str = Field(min_length=1)
+    key_talking_points: list[str] = Field(default_factory=list)
+    critique_notes: str = Field(default="")
+    draft_attempts: int = Field(default=1, ge=1)
