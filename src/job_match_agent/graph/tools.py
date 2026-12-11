@@ -9,6 +9,7 @@ from uuid import uuid4
 from langchain_core.tools import BaseTool, tool
 
 from job_match_agent.application_drafter import ApplicationDrafter
+from job_match_agent.ats_checker import ATSCompatibilityChecker
 from job_match_agent.company_researcher import CompanyResearcher
 from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph.workflow import JobMatchOrchestrator
@@ -20,6 +21,7 @@ from job_match_agent.job_source import (
 from job_match_agent.llm_client import SupportsJsonCompletion
 from job_match_agent.models import (
     ApplicationDraftResult,
+    ATSCompatibilityReport,
     CompanyResearchBrief,
     LLMSettings,
     SkillGapReport,
@@ -92,6 +94,14 @@ TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
         description=(
             "Searches public web info about a hiring company via free "
             "DuckDuckGo search (no API key), with optional LLM synthesis."
+        ),
+        uses_llm=False,
+    ),
+    ToolDescriptor(
+        name="check_cv_ats",
+        description=(
+            "Audits a CV PDF for ATS compatibility (0-100% score, section/"
+            "contact/formatting checks, optional offer keyword match %, and fixes)."
         ),
         uses_llm=False,
     ),
@@ -202,6 +212,42 @@ def _format_company_research_markdown(brief: CompanyResearchBrief) -> str:
         f"## Overview\n{brief.overview}\n\n"
         f"## Key Highlights\n{highlights}\n\n"
         f"## Public Sources\n{sources}\n"
+    )
+
+
+def _format_ats_report_markdown(report: ATSCompatibilityReport) -> str:
+    """Format an ``ATSCompatibilityReport`` as a readable Markdown report.
+
+    Args:
+        report: Completed ATS CV compatibility audit report.
+
+    Returns:
+        Markdown-formatted text summarizing score, checks, and fixes.
+    """
+    checks_md = "\n".join(
+        f"- **{'PASS' if item.passed else 'FAIL'} {item.category}** "
+        f"({item.score_awarded}/{item.max_score}): {item.detail}"
+        for item in report.checks
+    )
+    recs_md = "\n".join(
+        f"- **[{rec.priority.upper()}] {rec.category}:** {rec.issue} "
+        f"-> Fix: {rec.suggested_fix}"
+        for rec in report.recommendations
+    )
+    kw_line = (
+        f"**Target Keyword Match:** {report.keyword_match_percent}% "
+        f"(Missing: {', '.join(report.missing_keywords) or 'None'})\n"
+        if report.keyword_match_percent is not None
+        else ""
+    )
+    return (
+        f"# ATS Compatibility Report — {report.source_file}\n\n"
+        f"**ATS Score:** {report.ats_score_percent}% ({report.readiness_label})  \n"
+        f"**Pages / Words:** {report.page_count} page(s), {report.word_count} words\n"
+        f"{kw_line}\n"
+        f"## Executive Summary\n{report.executive_summary}\n\n"
+        f"## Category Breakdown\n{checks_md or '- None'}\n\n"
+        f"## Recommended Improvements\n{recs_md or '- None'}\n"
     )
 
 
@@ -645,6 +691,66 @@ def build_agent_tools(
         return {"brief": brief.model_dump(), "saved_to": saved_to}
 
     @tool
+    def check_cv_ats(
+        cv_path: str,
+        offer_url: str | None = None,
+        offer_file: str | None = None,
+        offer_text: str | None = None,
+        use_llm: bool = True,
+        max_retries: int = 2,
+        output_path: str | None = None,
+    ) -> dict[str, object]:
+        """Audit a CV PDF for ATS compatibility (0-100%) and suggest fixes.
+
+        Args:
+            cv_path: Path to the candidate's CV file (``.pdf``, ``.txt``, or
+                ``.md``).
+            offer_url: Optional external URL of a target job posting.
+            offer_file: Optional local file path of a target job posting.
+            offer_text: Optional inline text of a target job posting.
+            use_llm: When ``True``, enrich deterministic findings with LLM fixes.
+            max_retries: Maximum coaching self-critique retries (default: ``2``).
+            output_path: Optional path to save the report (``.json`` or Markdown).
+
+        Returns:
+            Dictionary containing the serialized ``report`` and ``saved_to`` path.
+        """
+        target_offer = None
+        loader = SingleOfferLoader()
+        if offer_url:
+            target_offer = loader.load_from_url(offer_url)
+        elif offer_file:
+            target_offer = loader.load_from_file(Path(offer_file))
+        elif offer_text:
+            target_offer = loader.from_text(offer_text)
+
+        checker = ATSCompatibilityChecker(
+            llm_client=llm_client if use_llm else None,
+        )
+        report = checker.check_cv(
+            cv_path=Path(cv_path),
+            target_offer=target_offer,
+            use_llm=use_llm,
+            max_retries=max_retries,
+        )
+
+        saved_to: str | None = None
+        if output_path:
+            dest = Path(output_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.suffix.lower() == ".json":
+                dest.write_text(
+                    json.dumps(report.model_dump(), indent=2, ensure_ascii=False)
+                    + "\n",
+                    encoding="utf-8",
+                )
+            else:
+                dest.write_text(_format_ats_report_markdown(report), encoding="utf-8")
+            saved_to = str(dest)
+
+        return {"report": report.model_dump(), "saved_to": saved_to}
+
+    @tool
     def get_workflow_diagram(include_worker: bool = False) -> str:
         """Return the compiled LangGraph workflow diagram in Mermaid format.
 
@@ -666,5 +772,6 @@ def build_agent_tools(
         draft_application,
         analyze_skill_gaps,
         research_company,
+        check_cv_ats,
         get_workflow_diagram,
     ]

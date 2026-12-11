@@ -16,6 +16,7 @@ from rich.table import Table
 
 from job_match_agent import __version__
 from job_match_agent.application_drafter import ApplicationDrafter
+from job_match_agent.ats_checker import ATSCompatibilityChecker
 from job_match_agent.company_researcher import CompanyResearcher
 from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph import (
@@ -35,6 +36,7 @@ from job_match_agent.llm_client import (
 )
 from job_match_agent.models import (
     ApplicationDraftResult,
+    ATSCompatibilityReport,
     CandidateProfile,
     CompanyResearchBrief,
     JobMatchResult,
@@ -380,6 +382,68 @@ class JobAgentCLI:
             help="Optional path to save the company research brief as JSON.",
         )
         self._add_llm_override_args(research_parser)
+
+        ats_parser = subparsers.add_parser(
+            "ats-check",
+            help=(
+                "Audit a CV PDF for ATS compatibility (% score) and get "
+                "concrete improvement fixes."
+            ),
+        )
+        ats_parser.add_argument(
+            "--cv",
+            type=Path,
+            required=True,
+            help="Path to the candidate CV file (.pdf, .txt, or .md).",
+        )
+        ats_parser.add_argument(
+            "--offer-url",
+            type=str,
+            default=None,
+            help="Optional external URL of a target job offer.",
+        )
+        ats_parser.add_argument(
+            "--offer-file",
+            type=Path,
+            default=None,
+            help="Optional local file path of a target job offer.",
+        )
+        ats_parser.add_argument(
+            "--offer-text",
+            type=str,
+            default=None,
+            help="Optional inline text of a target job offer.",
+        )
+        ats_parser.add_argument(
+            "--offer-title",
+            type=str,
+            default=None,
+            help="Optional title override for the target job offer.",
+        )
+        ats_parser.add_argument(
+            "--offer-company",
+            type=str,
+            default=None,
+            help="Optional company override for the target job offer.",
+        )
+        ats_parser.add_argument(
+            "--no-llm",
+            action="store_true",
+            help="Run deterministic ATS scoring only without LLM coaching.",
+        )
+        ats_parser.add_argument(
+            "--max-retries",
+            type=int,
+            default=2,
+            help="Maximum coaching self-critique retry attempts (default: 2).",
+        )
+        ats_parser.add_argument(
+            "--output-json",
+            type=Path,
+            default=None,
+            help="Optional path to save the ATS compatibility report as JSON.",
+        )
+        self._add_llm_override_args(ats_parser)
 
         graph_parser = subparsers.add_parser(
             "graph",
@@ -1336,6 +1400,124 @@ class JobAgentCLI:
             )
         return 0
 
+    def _render_ats_report(self, report: ATSCompatibilityReport) -> None:
+        """Render an ATS CV compatibility audit report using Rich panels/tables.
+
+        Args:
+            report: Completed ``ATSCompatibilityReport`` to display.
+        """
+        summary = Table(show_header=False, box=None)
+        summary.add_row("[bold cyan]CV File[/bold cyan]", report.source_file)
+        summary.add_row(
+            "[bold cyan]ATS Score[/bold cyan]",
+            f"[bold]{report.ats_score_percent}%[/bold] ({report.readiness_label})",
+        )
+        summary.add_row(
+            "[bold cyan]Pages / Words[/bold cyan]",
+            f"{report.page_count} page(s) | {report.word_count} words",
+        )
+        summary.add_row(
+            "[bold cyan]Sections Found[/bold cyan]",
+            ", ".join(report.detected_sections) or "None",
+        )
+        summary.add_row(
+            "[bold cyan]Missing Sections[/bold cyan]",
+            ", ".join(report.missing_sections) or "None",
+        )
+        if report.keyword_match_percent is not None:
+            summary.add_row(
+                "[bold cyan]Keyword Match[/bold cyan]",
+                f"{report.keyword_match_percent}% "
+                f"(Missing: {', '.join(report.missing_keywords) or 'None'})",
+            )
+        summary.add_row("[bold cyan]Summary[/bold cyan]", report.executive_summary)
+        self._console.print(Panel(summary, title="ATS Compatibility Audit"))
+
+        checks_table = Table(title="ATS Category Breakdown")
+        checks_table.add_column("Category", style="bold cyan")
+        checks_table.add_column("Status", justify="center")
+        checks_table.add_column("Score", justify="right")
+        checks_table.add_column("Detail")
+        for item in report.checks:
+            checks_table.add_row(
+                item.category,
+                "[green]PASS[/green]" if item.passed else "[red]FAIL[/red]",
+                f"{item.score_awarded}/{item.max_score}",
+                item.detail,
+            )
+        self._console.print(checks_table)
+
+        recs_table = Table(title="Recommended ATS Fixes")
+        recs_table.add_column("Priority", style="bold")
+        recs_table.add_column("Category", style="bold cyan")
+        recs_table.add_column("Issue")
+        recs_table.add_column("Suggested Fix")
+        for rec in report.recommendations:
+            recs_table.add_row(
+                rec.priority.upper(),
+                rec.category,
+                rec.issue,
+                rec.suggested_fix,
+            )
+        self._console.print(recs_table)
+
+    def _run_ats_check(self, args: argparse.Namespace) -> int:
+        """Execute the ats-check subcommand via ``ATSCompatibilityChecker``.
+
+        Args:
+            args: Parsed CLI arguments for ``ats-check``.
+
+        Returns:
+            Process exit code (``0`` on success).
+        """
+        use_llm = not args.no_llm
+        llm_client: SupportsJsonCompletion | None = None
+        if use_llm:
+            settings = self._resolve_settings(args)
+            llm_client = self._llm_client or LangChainOpenAIClient(settings=settings)
+
+        target_offer = None
+        loader = SingleOfferLoader()
+        if args.offer_url:
+            target_offer = loader.load_from_url(
+                args.offer_url,
+                title=args.offer_title,
+                company=args.offer_company,
+            )
+        elif args.offer_file:
+            target_offer = loader.load_from_file(
+                args.offer_file,
+                title=args.offer_title,
+                company=args.offer_company,
+            )
+        elif args.offer_text:
+            target_offer = loader.from_text(
+                args.offer_text,
+                title=args.offer_title or "Provided Job Offer",
+                company=args.offer_company or "Provided Company",
+            )
+
+        self._console.print(f"[dim]Auditing ATS compatibility for {args.cv}...[/dim]")
+        checker = ATSCompatibilityChecker(llm_client=llm_client)
+        report = checker.check_cv(
+            cv_path=args.cv,
+            target_offer=target_offer,
+            use_llm=use_llm,
+            max_retries=args.max_retries,
+        )
+        self._render_ats_report(report)
+
+        if args.output_json:
+            args.output_json.parent.mkdir(parents=True, exist_ok=True)
+            args.output_json.write_text(
+                json.dumps(report.model_dump(), indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            self._console.print(
+                f"[green]Saved ATS report to {args.output_json}[/green]"
+            )
+        return 0
+
     def _run_graph(self, args: argparse.Namespace) -> int:
         """Render or export the compiled LangGraph Mermaid diagram.
 
@@ -1477,6 +1659,8 @@ class JobAgentCLI:
                 return self._run_improve_cv(args)
             if args.command == "research":
                 return self._run_research(args)
+            if args.command == "ats-check":
+                return self._run_ats_check(args)
             if args.command == "match":
                 return self._run_match(args)
             if args.command == "graph":

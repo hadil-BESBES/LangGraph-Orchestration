@@ -35,17 +35,18 @@ _FRIENDLY_TOOL_LABELS: dict[str, str] = {
         "Analyze skill gaps, suggest CV improvements, and build an upskilling roadmap"
     ),
     "research_company": ("Research a company (products, tech stack, and recent news)"),
+    "check_cv_ats": ("Check if your CV is ATS-compatible (score % and concrete fixes)"),
     "get_workflow_diagram": "Show the workflow diagram",
 }
 
 _SYSTEM_PROMPT = (
     "You are an interactive AI job-search assistant powered by a LangGraph "
     "orchestration engine. Use the available tools whenever the user asks to list "
-    "job boards, search offers, parse a CV PDF, match/rank jobs, compare a CV to "
-    "a single offer, draft a cover letter or outreach message, analyze skill gaps "
-    "or tailor a CV, research a hiring company, or inspect the workflow diagram. "
-    "Be concise, accurate, and never invent scores or job listings that were not "
-    "returned by a tool."
+    "job boards, search offers, parse a CV PDF, check CV ATS compatibility, "
+    "match/rank jobs, compare a CV to a single offer, draft a cover letter or "
+    "outreach message, analyze skill gaps or tailor a CV, research a hiring "
+    "company, or inspect the workflow diagram. Be concise, accurate, and never "
+    "invent scores or job listings that were not returned by a tool."
 )
 
 
