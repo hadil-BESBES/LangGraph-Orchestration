@@ -13,7 +13,12 @@ from mcp.server.mcpserver import MCPServer
 from job_match_agent.graph.tools import TOOL_CATALOG, build_agent_tools
 from job_match_agent.graph.workflow import JobMatchOrchestrator
 from job_match_agent.llm_client import LangChainOpenAIClient, SupportsJsonCompletion
-from job_match_agent.models import LLMSettings
+from job_match_agent.models import (
+    AGENT_LLM_ENV_PREFIXES,
+    AgentLLMSettings,
+    AgentRole,
+    LLMSettings,
+)
 
 MCP_SERVER_NAME = "job-search-agent"
 
@@ -35,6 +40,7 @@ def create_mcp_server(
     settings: LLMSettings | None = None,
     orchestrator: JobMatchOrchestrator | None = None,
     server_name: str = MCP_SERVER_NAME,
+    agent_llm_settings: AgentLLMSettings | None = None,
 ) -> MCPServer:
     """Create and configure the ``job-search-agent`` MCP server.
 
@@ -45,12 +51,14 @@ def create_mcp_server(
 
     Args:
         llm_client: Optional custom LLM client implementing
-            ``SupportsJsonCompletion``. When omitted, constructs a
-            ``LangChainOpenAIClient`` from ``settings``.
-        settings: Optional validated ``LLMSettings``. When omitted, loads
-            settings via ``LLMSettings.from_env()``.
+            ``SupportsJsonCompletion``. When omitted, builds per-role
+            ``LangChainOpenAIClient`` instances from ``agent_llm_settings``.
+        settings: Optional shared ``LLMSettings`` fallback when
+            ``agent_llm_settings`` is omitted.
         orchestrator: Optional pre-built ``JobMatchOrchestrator`` instance.
         server_name: Public MCP server name advertised to clients.
+        agent_llm_settings: Optional resolved per-agent LLM settings routing each
+            MCP tool to its specialized agent model and key.
 
     Returns:
         A configured ``MCPServer`` instance exposing all 9 job-search tools.
@@ -59,13 +67,29 @@ def create_mcp_server(
         RuntimeError: If any built LangChain tool lacks an underlying callable
             ``func`` attribute.
     """
-    active_settings = settings or LLMSettings.from_env()
-    active_llm_client = llm_client or LangChainOpenAIClient(settings=active_settings)
+    active_agent_settings = agent_llm_settings or (
+        AgentLLMSettings.from_default(settings)
+        if settings is not None
+        else AgentLLMSettings.from_env()
+    )
+    active_settings = settings or active_agent_settings.default
+
+    if llm_client is not None:
+        active_llm_client = llm_client
+        clients_by_role: dict[AgentRole, SupportsJsonCompletion] | None = None
+    else:
+        clients_by_role = {
+            role: LangChainOpenAIClient(settings=active_agent_settings.for_role(role))
+            for role in AGENT_LLM_ENV_PREFIXES
+        }
+        active_llm_client = clients_by_role["scoping_agent"]
 
     agent_tools = build_agent_tools(
         llm_client=active_llm_client,
         settings=active_settings,
         orchestrator=orchestrator,
+        llm_clients_by_role=clients_by_role,
+        agent_llm_settings=active_agent_settings,
     )
     catalog_descriptions = {
         descriptor.name: descriptor.description for descriptor in TOOL_CATALOG
@@ -163,23 +187,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
 
-    base_settings = LLMSettings.from_env()
-    updates: dict[str, object] = {}
-    if args.base_url is not None:
-        updates["base_url"] = args.base_url
-    if args.api_key is not None:
-        updates["api_key"] = args.api_key
-    if args.model is not None:
-        updates["model"] = args.model
-    if args.temperature is not None:
-        updates["temperature"] = args.temperature
-
-    resolved_settings = (
-        LLMSettings.model_validate({**base_settings.model_dump(), **updates})
-        if updates
-        else base_settings
+    base_agent_settings = AgentLLMSettings.from_env()
+    resolved_agent_settings = base_agent_settings.with_global_override(
+        base_url=args.base_url,
+        api_key=args.api_key,
+        model=args.model,
+        temperature=args.temperature,
     )
-    server = create_mcp_server(settings=resolved_settings)
+    server = create_mcp_server(
+        settings=resolved_agent_settings.default,
+        agent_llm_settings=resolved_agent_settings,
+    )
 
     transport: TransportMode = args.transport
     if transport == "stdio":

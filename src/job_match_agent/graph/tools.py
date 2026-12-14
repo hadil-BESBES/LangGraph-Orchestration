@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,6 +21,8 @@ from job_match_agent.job_source import (
 )
 from job_match_agent.llm_client import SupportsJsonCompletion
 from job_match_agent.models import (
+    AgentLLMSettings,
+    AgentRole,
     ApplicationDraftResult,
     ATSCompatibilityReport,
     CompanyResearchBrief,
@@ -247,19 +250,38 @@ def build_agent_tools(
     llm_client: SupportsJsonCompletion,
     settings: LLMSettings | None = None,
     orchestrator: JobMatchOrchestrator | None = None,
+    llm_clients_by_role: Mapping[AgentRole, SupportsJsonCompletion] | None = None,
+    agent_llm_settings: AgentLLMSettings | None = None,
 ) -> list[BaseTool]:
     """Construct dependency-injected LangGraph ``@tool`` wrappers.
 
     Args:
-        llm_client: Active LLM client implementing ``SupportsJsonCompletion``.
+        llm_client: Active default LLM client implementing
+            ``SupportsJsonCompletion``.
         settings: Optional resolved ``LLMSettings`` for metadata reporting.
         orchestrator: Optional pre-built ``JobMatchOrchestrator`` instance.
+        llm_clients_by_role: Optional per-role ``SupportsJsonCompletion`` map
+            routing specialized tools to role-specific models/keys.
+        agent_llm_settings: Optional resolved ``AgentLLMSettings`` for masked
+            per-agent metadata reporting.
 
     Returns:
-        Ordered list of 6 ``BaseTool`` instances matching ``TOOL_CATALOG``.
+        Ordered list of 9 ``BaseTool`` instances matching ``TOOL_CATALOG``.
     """
-    active_settings = settings or LLMSettings.from_env()
-    active_orchestrator = orchestrator or JobMatchOrchestrator(llm_client=llm_client)
+    active_agent_settings = agent_llm_settings or (
+        AgentLLMSettings.from_default(settings)
+        if settings is not None
+        else AgentLLMSettings.from_env()
+    )
+    active_settings = settings or active_agent_settings.default
+    role_clients = dict(llm_clients_by_role or {})
+
+    def _client_for(role: AgentRole) -> SupportsJsonCompletion:
+        return role_clients.get(role, llm_client)
+
+    active_orchestrator = orchestrator or JobMatchOrchestrator(
+        llm_client=_client_for("agent_matching")
+    )
 
     @tool
     def list_job_sources() -> dict[str, object]:
@@ -267,8 +289,19 @@ def build_agent_tools(
 
         Returns:
             Dictionary containing available job board names, masked LLM
-            configuration, and the structured ``TOOL_CATALOG`` entries.
+            configuration (including per-agent configs), and the structured
+            ``TOOL_CATALOG`` entries.
         """
+        agent_configs: dict[str, object] = {}
+        for role in active_agent_settings.by_role:
+            role_settings = active_agent_settings.for_role(role)
+            agent_configs[role] = {
+                "base_url": role_settings.base_url,
+                "api_key": role_settings.masked_api_key(),
+                "model": role_settings.model,
+                "temperature": role_settings.temperature,
+                "custom_override": active_agent_settings.has_custom_override(role),
+            }
         return {
             "sources": list(MultiSourceJobAggregator.SOURCE_REGISTRY),
             "llm_config": {
@@ -277,6 +310,7 @@ def build_agent_tools(
                 "model": active_settings.model,
                 "temperature": active_settings.temperature,
             },
+            "agent_llm_configs": agent_configs,
             "tools": [descriptor.model_dump() for descriptor in TOOL_CATALOG],
         }
 
@@ -336,7 +370,7 @@ def build_agent_tools(
         Returns:
             Dictionary containing the parsed ``profile`` and ``saved_to`` path.
         """
-        parser = CVProfileParser(llm_client=llm_client)
+        parser = CVProfileParser(llm_client=_client_for("agent_cv"))
         profile = parser.parse_pdf(Path(pdf_path))
         saved_to: str | None = None
         if output_path:
@@ -501,7 +535,9 @@ def build_agent_tools(
             )
 
         if cv_path:
-            profile = CVProfileParser(llm_client=llm_client).parse_pdf(Path(cv_path))
+            profile = CVProfileParser(llm_client=_client_for("agent_cv")).parse_pdf(
+                Path(cv_path)
+            )
         else:
             profile = ProfileLoader().load(Path(profile_path))
 
@@ -525,7 +561,7 @@ def build_agent_tools(
                 company=offer_company or "Provided Company",
             )
 
-        drafter = ApplicationDrafter(llm_client=llm_client)
+        drafter = ApplicationDrafter(llm_client=_client_for("agent_application"))
         result = drafter.draft(
             profile=profile,
             job=job,
@@ -588,7 +624,9 @@ def build_agent_tools(
             Dictionary containing the serialized ``report`` and ``saved_to`` path.
         """
         if cv_path:
-            profile = CVProfileParser(llm_client=llm_client).parse_pdf(Path(cv_path))
+            profile = CVProfileParser(llm_client=_client_for("agent_cv")).parse_pdf(
+                Path(cv_path)
+            )
         else:
             profile = ProfileLoader().load(Path(profile_path))
 
@@ -610,7 +648,7 @@ def build_agent_tools(
         else:
             jobs = JsonJobSource().load_jobs(Path(jobs_path), limit=limit)
 
-        advisor = SkillGapAdvisor(llm_client=llm_client)
+        advisor = SkillGapAdvisor(llm_client=_client_for("agent_cv"))
         report = advisor.analyze(
             profile=profile,
             jobs=jobs,
@@ -655,7 +693,7 @@ def build_agent_tools(
             Dictionary containing the serialized ``brief`` and ``saved_to`` path.
         """
         researcher = CompanyResearcher(
-            llm_client=llm_client if summarize else None,
+            llm_client=_client_for("agent_discovery") if summarize else None,
         )
         brief = researcher.research(
             company=company,
@@ -717,7 +755,7 @@ def build_agent_tools(
             target_offer = loader.from_text(offer_text)
 
         checker = ATSCompatibilityChecker(
-            llm_client=llm_client if use_llm else None,
+            llm_client=_client_for("agent_cv") if use_llm else None,
         )
         report = checker.check_cv(
             cv_path=Path(cv_path),

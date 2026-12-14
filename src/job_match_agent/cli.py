@@ -37,6 +37,8 @@ from job_match_agent.llm_client import (
     SupportsJsonCompletion,
 )
 from job_match_agent.models import (
+    AgentLLMSettings,
+    AgentRole,
     ApplicationDraftResult,
     ATSCompatibilityReport,
     CandidateProfile,
@@ -659,24 +661,40 @@ class JobAgentCLI:
         )
 
     @staticmethod
-    def _resolve_settings(args: argparse.Namespace) -> LLMSettings:
-        """Load LLMSettings from environment variables with optional CLI overrides.
+    def _resolve_agent_llm_settings(args: argparse.Namespace) -> AgentLLMSettings:
+        """Load per-agent LLM settings from env with optional global CLI flags.
 
         Args:
             args: Parsed CLI namespace containing optional endpoint overrides.
 
         Returns:
+            Resolved ``AgentLLMSettings`` covering global fallback and all roles.
+        """
+        base = AgentLLMSettings.from_env()
+        return base.with_global_override(
+            base_url=getattr(args, "base_url", None) or None,
+            api_key=getattr(args, "api_key", None) or None,
+            model=getattr(args, "model", None) or None,
+        )
+
+    @staticmethod
+    def _resolve_settings(
+        args: argparse.Namespace,
+        role: AgentRole | None = None,
+    ) -> LLMSettings:
+        """Load LLMSettings from environment variables with optional CLI overrides.
+
+        Args:
+            args: Parsed CLI namespace containing optional endpoint overrides.
+            role: Optional agent role selecting role-specific settings when set.
+
+        Returns:
             Resolved immutable ``LLMSettings`` instance.
         """
-        base_settings = LLMSettings.from_env()
-        updates: dict[str, str] = {}
-        if getattr(args, "base_url", None):
-            updates["base_url"] = args.base_url
-        if getattr(args, "api_key", None):
-            updates["api_key"] = args.api_key
-        if getattr(args, "model", None):
-            updates["model"] = args.model
-        return base_settings.model_copy(update=updates) if updates else base_settings
+        agent_settings = JobAgentCLI._resolve_agent_llm_settings(args)
+        if role is not None:
+            return agent_settings.for_role(role)
+        return agent_settings.default
 
     @staticmethod
     def _build_profile_overrides(args: argparse.Namespace) -> dict[str, object]:
@@ -739,11 +757,17 @@ class JobAgentCLI:
             updates["keywords"] = base_keywords
         return profile.model_copy(update=updates) if updates else profile
 
-    def _render_config(self, settings: LLMSettings) -> None:
-        """Print active AI endpoint configuration safely using Rich.
+    def _render_config(
+        self,
+        settings: LLMSettings,
+        agent_settings: AgentLLMSettings | None = None,
+    ) -> None:
+        """Print global fallback and per-agent AI endpoint config safely.
 
         Args:
-            settings: Active ``LLMSettings`` to display with masked secrets.
+            settings: Active default ``LLMSettings`` to display with masked secrets.
+            agent_settings: Optional resolved ``AgentLLMSettings`` displaying
+                each agent's model, endpoint, and masked API key.
         """
         table = Table(show_header=False, box=None)
         table.add_row("[bold cyan]Base URL[/bold cyan]", settings.base_url)
@@ -751,8 +775,36 @@ class JobAgentCLI:
         table.add_row("[bold cyan]Model[/bold cyan]", settings.model)
         table.add_row("[bold cyan]Temperature[/bold cyan]", str(settings.temperature))
         self._console.print(
-            Panel(table, title="AI Endpoint Configuration (Local / BYOK)")
+            Panel(table, title="AI Endpoint Configuration (Global Default Fallback)")
         )
+
+        if agent_settings is None:
+            return
+
+        roles_table = Table(title="Per-Agent Model & API Key Routing")
+        roles_table.add_column("Agent Role", style="bold cyan")
+        roles_table.add_column("Recommended Tier")
+        roles_table.add_column("Model", style="bold green")
+        roles_table.add_column("Base URL")
+        roles_table.add_column("API Key")
+        roles_table.add_column("Temp", justify="right")
+        roles_table.add_column("Source", justify="center")
+        for spec in ALL_AGENT_SPECS:
+            role_cfg = agent_settings.for_role(spec.role)
+            is_custom = agent_settings.has_custom_override(spec.role)
+            source_label = (
+                "[green]Custom[/green]" if is_custom else "[dim]Default[/dim]"
+            )
+            roles_table.add_row(
+                f"{spec.role} ({spec.display_name})",
+                spec.recommended_tier or "General",
+                role_cfg.model,
+                role_cfg.base_url,
+                role_cfg.masked_api_key(),
+                str(role_cfg.temperature),
+                source_label,
+            )
+        self._console.print(roles_table)
 
     def _render_imported_profile(
         self, profile: CandidateProfile, output_path: Path
@@ -856,7 +908,7 @@ class JobAgentCLI:
         Returns:
             Process exit code (``0`` on success).
         """
-        settings = self._resolve_settings(args)
+        settings = self._resolve_settings(args, role="agent_cv")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
         self._console.print(
             "[dim]Extracting text and generating structured profile from "
@@ -936,7 +988,7 @@ class JobAgentCLI:
         Returns:
             Process exit code (``0`` on success).
         """
-        settings = self._resolve_settings(args)
+        settings = self._resolve_settings(args, role="agent_matching")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
         orchestrator = JobMatchOrchestrator(
             llm_client=client,
@@ -1046,7 +1098,7 @@ class JobAgentCLI:
         if not (args.offer_url or args.offer_file or args.offer_text):
             raise ValueError("Provide --offer-url, --offer-file, or --offer-text.")
 
-        settings = self._resolve_settings(args)
+        settings = self._resolve_settings(args, role="agent_matching")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
         orchestrator = JobMatchOrchestrator(
             llm_client=client,
@@ -1141,14 +1193,16 @@ class JobAgentCLI:
         if not (args.offer_url or args.offer_file or args.offer_text):
             raise ValueError("Provide --offer-url, --offer-file, or --offer-text.")
 
-        settings = self._resolve_settings(args)
-        client = self._llm_client or LangChainOpenAIClient(settings=settings)
+        app_settings = self._resolve_settings(args, role="agent_application")
+        app_client = self._llm_client or LangChainOpenAIClient(settings=app_settings)
 
         if args.cv is not None:
+            cv_settings = self._resolve_settings(args, role="agent_cv")
+            cv_client = self._llm_client or LangChainOpenAIClient(settings=cv_settings)
             self._console.print(
                 f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
             )
-            base_profile = CVProfileParser(llm_client=client).parse_pdf(args.cv)
+            base_profile = CVProfileParser(llm_client=cv_client).parse_pdf(args.cv)
         else:
             base_profile = ProfileLoader().load(args.profile)
 
@@ -1182,7 +1236,7 @@ class JobAgentCLI:
         self._console.print(
             f"[dim]Drafting application for {offer.title} @ {offer.company}...[/dim]"
         )
-        drafter = ApplicationDrafter(llm_client=client)
+        drafter = ApplicationDrafter(llm_client=app_client)
         result = drafter.draft(
             profile=profile,
             job=offer,
@@ -1259,7 +1313,7 @@ class JobAgentCLI:
         Returns:
             Process exit code (``0`` on success).
         """
-        settings = self._resolve_settings(args)
+        settings = self._resolve_settings(args, role="agent_cv")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
 
         if args.cv is not None:
@@ -1387,7 +1441,7 @@ class JobAgentCLI:
         """
         llm_client: SupportsJsonCompletion | None = None
         if args.summarize:
-            settings = self._resolve_settings(args)
+            settings = self._resolve_settings(args, role="agent_discovery")
             llm_client = self._llm_client or LangChainOpenAIClient(settings=settings)
 
         self._console.print(
@@ -1489,7 +1543,7 @@ class JobAgentCLI:
         use_llm = not args.no_llm
         llm_client: SupportsJsonCompletion | None = None
         if use_llm:
-            settings = self._resolve_settings(args)
+            settings = self._resolve_settings(args, role="agent_cv")
             llm_client = self._llm_client or LangChainOpenAIClient(settings=settings)
 
         target_offer = None
@@ -1589,14 +1643,23 @@ class JobAgentCLI:
         self._console.print(table)
         return 0
 
-    def _run_agents(self) -> int:
-        """Display the scoping agent and 4 executor agents with tool allowlists.
+    def _run_agents(
+        self,
+        agent_settings: AgentLLMSettings | None = None,
+    ) -> int:
+        """Display the scoping agent and 4 executor agents with active models.
+
+        Args:
+            agent_settings: Optional resolved ``AgentLLMSettings`` showing the
+                active model configured for each agent role.
 
         Returns:
             Process exit code (``0`` on success).
         """
+        resolved_settings = agent_settings or AgentLLMSettings.from_env()
         table = Table(title="Multi-Agent Architecture (Scoping + 4 Executor Agents)")
-        table.add_column("Agent Role", style="bold cyan")
+        table.add_column("Agent Role", style="bold cyan", no_wrap=True)
+        table.add_column("Active Model & Tier", style="magenta")
         table.add_column("Scope")
         table.add_column("Defined Actions")
         table.add_column("Allowed Tools", style="bold green")
@@ -1606,8 +1669,11 @@ class JobAgentCLI:
                 if spec.allowed_tools
                 else "(none — router only)"
             )
+            role_model = resolved_settings.for_role(spec.role).model
+            tier_text = spec.recommended_tier or "General"
             table.add_row(
                 f"{spec.role}\n({spec.display_name})",
+                f"{role_model}\n[dim]{tier_text}[/dim]",
                 spec.scope,
                 "\n".join(spec.actions),
                 tools_label,
@@ -1635,11 +1701,12 @@ class JobAgentCLI:
         Returns:
             Process exit code (``0`` on success).
         """
-        settings = self._resolve_settings(args)
-        client = self._llm_client or LangChainOpenAIClient(settings=settings)
+        agent_settings = self._resolve_agent_llm_settings(args)
+        settings = agent_settings.default
         use_single_agent = bool(getattr(args, "single_agent", False))
 
         if use_single_agent:
+            client = self._llm_client or LangChainOpenAIClient(settings=settings)
             chat_agent = JobMatchChatAgent(
                 settings=settings,
                 llm_client=client,
@@ -1669,14 +1736,18 @@ class JobAgentCLI:
 
         orchestrator = MultiAgentOrchestrator(
             settings=settings,
-            llm_client=client,
+            llm_client=self._llm_client,
             chat_model=self._chat_model,
+            agent_llm_settings=agent_settings,
         )
         greeting = orchestrator.build_greeting()
+        active_models_summary = ", ".join(
+            f"{spec.role}={agent_settings.for_role(spec.role).model}"
+            for spec in ALL_AGENT_SPECS
+        )
         self._console.print(
             Panel(
-                f"[dim]Model: {settings.model} | Mode: multi-agent "
-                "(scoping + 4 executors) | "
+                f"[dim]Routing: {active_models_summary} | "
                 f"Thread: {args.thread_id} (type 'exit' to quit)[/dim]\n\n"
                 f"{greeting}",
                 title="LangGraph Multi-Agent Chat",
@@ -1734,8 +1805,11 @@ class JobAgentCLI:
 
         try:
             if args.command == "config":
-                settings = self._resolve_settings(args)
-                self._render_config(settings)
+                agent_settings = self._resolve_agent_llm_settings(args)
+                self._render_config(
+                    agent_settings.default,
+                    agent_settings=agent_settings,
+                )
                 return 0
             if args.command == "import-cv":
                 return self._run_import_cv(args)
@@ -1756,7 +1830,7 @@ class JobAgentCLI:
             if args.command == "tools":
                 return self._run_tools()
             if args.command == "agents":
-                return self._run_agents()
+                return self._run_agents(self._resolve_agent_llm_settings(args))
             if args.command == "chat":
                 return self._run_chat(args)
         except (FileNotFoundError, ValueError, ValidationError, LLMClientError) as exc:

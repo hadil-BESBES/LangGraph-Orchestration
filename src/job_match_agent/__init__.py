@@ -36,6 +36,8 @@ from job_match_agent.llm_client import LangChainOpenAIClient, OpenAICompatibleCl
 from job_match_agent.matcher import JobMatchAgent
 from job_match_agent.mcp_server import create_mcp_server
 from job_match_agent.models import (
+    AGENT_LLM_ENV_PREFIXES,
+    AgentLLMSettings,
     AgentSpec,
     AgentTask,
     ApplicationDraftPayload,
@@ -67,7 +69,9 @@ from job_match_agent.skill_gap_advisor import SkillGapAdvisor, SkillGapCritic
 
 __all__ = [
     "__version__",
+    "AGENT_LLM_ENV_PREFIXES",
     "ALL_AGENT_SPECS",
+    "AgentLLMSettings",
     "AgentSpec",
     "AgentTask",
     "ApplicationDraftPayload",
