@@ -20,9 +20,11 @@ from job_match_agent.ats_checker import ATSCompatibilityChecker
 from job_match_agent.company_researcher import CompanyResearcher
 from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph import (
+    ALL_AGENT_SPECS,
     TOOL_CATALOG,
     JobMatchChatAgent,
     JobMatchOrchestrator,
+    MultiAgentOrchestrator,
 )
 from job_match_agent.job_source import (
     JsonJobSource,
@@ -457,7 +459,12 @@ class JobAgentCLI:
         graph_parser.add_argument(
             "--chat",
             action="store_true",
-            help="Render the interactive ToolNode chat agent graph instead.",
+            help="Render the single-agent ToolNode chat graph instead.",
+        )
+        graph_parser.add_argument(
+            "--multi-agent",
+            action="store_true",
+            help="Render the scoping + 4 executor multi-agent graph instead.",
         )
         graph_parser.add_argument(
             "--output",
@@ -470,6 +477,10 @@ class JobAgentCLI:
             "tools",
             help="List all registered LangGraph @tool capabilities and LLM usage.",
         )
+        subparsers.add_parser(
+            "agents",
+            help="List the scoping agent and 4 specialized executor agents.",
+        )
 
         chat_parser = subparsers.add_parser(
             "chat",
@@ -480,6 +491,11 @@ class JobAgentCLI:
             type=str,
             default="chat-default",
             help="Checkpoint thread ID preserving multi-turn chat memory.",
+        )
+        chat_parser.add_argument(
+            "--single-agent",
+            action="store_true",
+            help="Use the legacy single-agent ToolNode loop instead of multi-agent.",
         )
         self._add_llm_override_args(chat_parser)
 
@@ -1528,7 +1544,14 @@ class JobAgentCLI:
             Process exit code (``0`` on success).
         """
         client = self._llm_client or LangChainOpenAIClient(settings=LLMSettings())
-        if getattr(args, "chat", False):
+        if getattr(args, "multi_agent", False):
+            multi_agent = MultiAgentOrchestrator(
+                settings=LLMSettings(),
+                llm_client=client,
+                chat_model=self._chat_model,
+            )
+            mermaid = multi_agent.render_mermaid()
+        elif getattr(args, "chat", False):
             chat_agent = JobMatchChatAgent(
                 settings=LLMSettings(),
                 llm_client=client,
@@ -1566,6 +1589,32 @@ class JobAgentCLI:
         self._console.print(table)
         return 0
 
+    def _run_agents(self) -> int:
+        """Display the scoping agent and 4 executor agents with tool allowlists.
+
+        Returns:
+            Process exit code (``0`` on success).
+        """
+        table = Table(title="Multi-Agent Architecture (Scoping + 4 Executor Agents)")
+        table.add_column("Agent Role", style="bold cyan")
+        table.add_column("Scope")
+        table.add_column("Defined Actions")
+        table.add_column("Allowed Tools", style="bold green")
+        for spec in ALL_AGENT_SPECS:
+            tools_label = (
+                ", ".join(spec.allowed_tools)
+                if spec.allowed_tools
+                else "(none — router only)"
+            )
+            table.add_row(
+                f"{spec.role}\n({spec.display_name})",
+                spec.scope,
+                "\n".join(spec.actions),
+                tools_label,
+            )
+        self._console.print(table)
+        return 0
+
     def _read_chat_input(self) -> str:
         """Read one line of user input during interactive chat mode.
 
@@ -1578,7 +1627,7 @@ class JobAgentCLI:
             return "exit"
 
     def _run_chat(self, args: argparse.Namespace) -> int:
-        """Run an interactive multi-turn chat loop backed by ``JobMatchChatAgent``.
+        """Run an interactive multi-turn chat loop (multi-agent by default).
 
         Args:
             args: Parsed CLI arguments for ``chat``.
@@ -1588,18 +1637,49 @@ class JobAgentCLI:
         """
         settings = self._resolve_settings(args)
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
-        chat_agent = JobMatchChatAgent(
+        use_single_agent = bool(getattr(args, "single_agent", False))
+
+        if use_single_agent:
+            chat_agent = JobMatchChatAgent(
+                settings=settings,
+                llm_client=client,
+                chat_model=self._chat_model,
+            )
+            greeting = chat_agent.build_greeting()
+            self._console.print(
+                Panel(
+                    f"[dim]Model: {settings.model} | Mode: single-agent | "
+                    f"Thread: {args.thread_id} (type 'exit' to quit)[/dim]\n\n"
+                    f"{greeting}",
+                    title="LangGraph Interactive Agent Chat",
+                )
+            )
+            while True:
+                user_input = self._read_chat_input()
+                if not user_input or user_input.lower() in {"exit", "quit"}:
+                    self._console.print("[dim]Ending chat session.[/dim]")
+                    break
+                turn = chat_agent.chat(user_input, thread_id=args.thread_id)
+                tools_label = (
+                    ", ".join(turn.tool_calls_made) if turn.tool_calls_made else "none"
+                )
+                self._console.print(f"[dim]Tools invoked: {tools_label}[/dim]")
+                self._console.print(Panel(turn.reply or "(no response)", title="Agent"))
+            return 0
+
+        orchestrator = MultiAgentOrchestrator(
             settings=settings,
             llm_client=client,
             chat_model=self._chat_model,
         )
-        greeting = chat_agent.build_greeting()
+        greeting = orchestrator.build_greeting()
         self._console.print(
             Panel(
-                f"[dim]Model: {settings.model} | Thread: {args.thread_id} "
-                "(type 'exit' to quit)[/dim]\n\n"
+                f"[dim]Model: {settings.model} | Mode: multi-agent "
+                "(scoping + 4 executors) | "
+                f"Thread: {args.thread_id} (type 'exit' to quit)[/dim]\n\n"
                 f"{greeting}",
-                title="LangGraph Interactive Agent Chat",
+                title="LangGraph Multi-Agent Chat",
             )
         )
         while True:
@@ -1607,11 +1687,19 @@ class JobAgentCLI:
             if not user_input or user_input.lower() in {"exit", "quit"}:
                 self._console.print("[dim]Ending chat session.[/dim]")
                 break
-            turn = chat_agent.chat(user_input, thread_id=args.thread_id)
+            turn = orchestrator.chat(user_input, thread_id=args.thread_id)
+            agents_label = (
+                ", ".join(turn.agents_invoked)
+                if turn.agents_invoked
+                else "scoping_agent"
+            )
             tools_label = (
                 ", ".join(turn.tool_calls_made) if turn.tool_calls_made else "none"
             )
-            self._console.print(f"[dim]Tools invoked: {tools_label}[/dim]")
+            self._console.print(
+                f"[dim]Route: {turn.action} | Agents: {agents_label} | "
+                f"Tools: {tools_label}[/dim]"
+            )
             self._console.print(Panel(turn.reply or "(no response)", title="Agent"))
         return 0
 
@@ -1667,6 +1755,8 @@ class JobAgentCLI:
                 return self._run_graph(args)
             if args.command == "tools":
                 return self._run_tools()
+            if args.command == "agents":
+                return self._run_agents()
             if args.command == "chat":
                 return self._run_chat(args)
         except (FileNotFoundError, ValueError, ValidationError, LLMClientError) as exc:

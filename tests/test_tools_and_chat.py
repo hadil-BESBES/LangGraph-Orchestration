@@ -260,7 +260,7 @@ def test_cli_tools_graph_chat_and_interactive_chat(
 
     inputs = iter(["Hi agent", "exit"])
     monkeypatch.setattr(cli, "_read_chat_input", lambda: next(inputs))
-    assert cli.run(["chat", "--thread-id", "cli-chat-1"]) == 0
+    assert cli.run(["chat", "--single-agent", "--thread-id", "cli-chat-1"]) == 0
     rendered = console.export_text()
     assert "Hello! How can I help you today? I can:" in rendered
     assert "Where do you want to start?" in rendered

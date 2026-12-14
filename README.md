@@ -47,11 +47,12 @@ Use it interactively via the CLI (`uv run job-agent chat`), run it **100% locall
 
 - **Stateful LangGraph Orchestration:** Coordinates `ingest_profile`, mode-based routing (`acquire_jobs` vs `load_single_offer`), optional human-in-the-loop (HITL) `interrupt()` review, parallel `Send` worker fan-out, and `rank_and_filter` inside a compiled `StateGraph`.
 - **Self-Critique & Automatic Retry Loops:** Dedicated LangGraph subgraphs (`evaluate_offer <-> critique_evaluation`, `generate_draft <-> critique_draft`, `analyze_gaps <-> critique_report`, `generate_coaching <-> critique_coaching`) catch malformed JSON, unfilled placeholders, and score/skill contradictions automatically.
-- **9 Focused LangGraph `@tool` Capabilities + MCP Server:** Talk naturally via `uv run job-agent chat` (`MessagesState` + `ToolNode` + `InMemorySaver`), invoke any capability from the CLI, or expose all 9 tools over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) via `uv run python mcp_server.py`.
+- **Scoping + 4-Executor Multi-Agent Architecture:** A toolless `scoping_agent` classifies intent, greets/clarifies, and routes tasks to 4 specialized executor agents (`agent_discovery`, `agent_matching`, `agent_cv`, `agent_application`) with hard-enforced tool allowlists (`3 / 2 / 3 / 1`).
+- **9 Focused LangGraph `@tool` Capabilities + MCP Server:** Talk naturally via `uv run job-agent chat` (multi-agent by default, or `--single-agent` for legacy `ToolNode`), invoke any capability from the CLI, or expose all 9 tools over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) via `uv run python mcp_server.py`.
 - **Hybrid ATS CV Compatibility Checker (`0–100%`):** Combines objective `pypdf` checks (parseability, length, contact signals, English/French ATS sections, formatting metrics, and optional offer keyword match `%`) with optional LLM coaching fixes.
 - **5 Free Zero-Key Live Job Boards:** Aggregates, cleans HTML, deduplicates, and pre-ranks offers from `Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, and `RemoteOK` with `3x`-weighted contract matching (`CDI`, `CDD`, `Full-time`, `Internship`).
 - **Free DuckDuckGo Company Research:** Gathers public company info and detects engineering tech signals with zero API keys (and optional `--summarize` LLM synthesis).
-- **Strict Pydantic v2 Contracts & DevSecOps Guardrails:** Typed models end-to-end, `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstring enforcement), `pytest` (78 offline tests), `pre-commit` + `betterleaks`, and GitHub Actions CI.
+- **Strict Pydantic v2 Contracts & DevSecOps Guardrails:** Typed models end-to-end, `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstring enforcement), `pytest` (86 offline tests), `pre-commit` + `betterleaks`, and GitHub Actions CI.
 
 ---
 
@@ -84,6 +85,35 @@ flowchart TD
 3. **Human Review Gate (`human_review_gate`):** Passes all candidate offers through by default, or pauses via LangGraph `interrupt()` when `--interactive` is set so you choose which offers to evaluate before resuming with `Command(resume=...)`.
 4. **Parallel Fan-Out & Self-Critique (`evaluate_worker`):** Dispatches approved offers via LangGraph `Send` into retry-capable worker subgraphs (`evaluate_offer <-> critique_evaluation`).
 5. **Reduce, Filter & Render (`rank_and_filter`):** Aggregates results via `operator.add`, filters by `--min-score`, sorts descending, renders Rich tables/panels (mirrored to `.cache/live_terminal.log`), and optionally exports JSON.
+
+### Multi-Agent Chat Orchestration (`Scoping Agent → 4 Executor Agents`)
+
+`MultiAgentOrchestrator` splits interactive chat into a toolless router (`scoping_agent`) and 4 isolated executor agents (`ScopedExecutorAgent`) with hard-enforced tool allowlists for tighter control, unit testing, and small-model tool reliability:
+
+```mermaid
+flowchart TD
+    START([START]) --> SCOPE["scoping_agent<br/>(0 tools — Greet / Clarify / Plan)"]
+    SCOPE -->|direct_reply or clarify| END([END])
+    SCOPE -->|delegate| DISPATCH["dispatch_task<br/>(Next Scoped Step)"]
+    DISPATCH -->|agent_discovery| DISC["agent_discovery (3 tools)"]
+    DISPATCH -->|agent_matching| MATCH["agent_matching (2 tools)"]
+    DISPATCH -->|agent_cv| CV["agent_cv (3 tools)"]
+    DISPATCH -->|agent_application| APP["agent_application (1 tool)"]
+    DISC --> DISPATCH
+    MATCH --> DISPATCH
+    CV --> DISPATCH
+    APP --> DISPATCH
+    DISPATCH -->|all tasks complete| SYNTH["synthesize_response"]
+    SYNTH --> END
+```
+
+| Agent Role | Scope | Allowed Tools |
+|---|---|---|
+| `scoping_agent` | Entry gatekeeper: greets, clarifies missing inputs, declines out-of-scope asks, delegates, and synthesizes multi-step replies. | *(none — router only)* |
+| `agent_discovery` | Job board discovery, live/local offer search with Stage-1 pre-ranking, and public company research. | `list_job_sources`, `search_job_offers`, `research_company` |
+| `agent_matching` | Deep candidate-to-offer compatibility scoring, ranking, and single-offer comparison. | `match_and_rank_jobs`, `compare_cv_to_offer` |
+| `agent_cv` | PDF CV parsing, hybrid ATS compatibility auditing (`0–100%`), skill-gap analysis, and CV tailoring. | `import_cv_profile`, `check_cv_ats`, `analyze_skill_gaps` |
+| `agent_application` | Tailored cover letters, recruiter emails, and LinkedIn outreach copywriting. | `draft_application` |
 
 ---
 
@@ -197,7 +227,8 @@ Add `job-search-agent` to your MCP client configuration (`claude_desktop_config.
 
 | Command | Description |
 |---|---|
-| `uv run job-agent chat` | Starts an interactive multi-turn chat session (`JobMatchChatAgent` + `ToolNode`). |
+| `uv run job-agent chat` | Starts an interactive multi-turn session (`MultiAgentOrchestrator` by default; pass `--single-agent` for legacy `ToolNode`). |
+| `uv run job-agent agents` | Displays `scoping_agent` and the 4 executor agents with their scopes, actions, and strict tool allowlists. |
 | `uv run job-agent tools` | Lists all 9 registered LangGraph `@tool` capabilities and LLM usage. |
 | `uv run job-agent config` | Displays resolved `LLM_BASE_URL`, masked `LLM_API_KEY`, `LLM_MODEL`, and `temperature`. |
 | `uv run job-agent import-cv` | Extracts text from a `--pdf` CV and saves a gitignored `CandidateProfile` JSON. |
@@ -207,7 +238,7 @@ Add `job-search-agent` to your MCP client configuration (`claude_desktop_config.
 | `uv run job-agent draft` | Drafts a tailored cover letter, recruiter email, and LinkedIn message (`--tone`, `--language`). |
 | `uv run job-agent improve-cv` | Analyzes skill gaps across target offers and generates CV bullet rewrites + weekly roadmap (`--weeks`). |
 | `uv run job-agent research` | Searches public company info via free DuckDuckGo search (`--summarize` for LLM brief). |
-| `uv run job-agent graph` | Developer utility: prints or exports (`--output`) the compiled Mermaid diagram (`--subgraph` or `--chat`). |
+| `uv run job-agent graph` | Developer utility: prints or exports (`--output`) the compiled Mermaid diagram (`--subgraph`, `--chat`, or `--multi-agent`). |
 
 ### Common Workflows
 
@@ -227,7 +258,8 @@ uv run job-agent draft --profile my_profile.local.json --offer-file examples/sam
 uv run job-agent improve-cv --profile my_profile.local.json --jobs examples/sample_jobs.json --weeks 4
 
 # 5. Inspect compiled LangGraph topology
-uv run job-agent graph --output workflow.mmd
+uv run job-agent agents
+uv run job-agent graph --multi-agent --output multi_agent.mmd
 ```
 
 ### Precision & Orchestration Flags
@@ -272,8 +304,9 @@ LangGraph-Orchestration/
 │       ├── nodes.py                 # Dependency-injected LangGraph nodes & EvaluationCritic
 │       ├── workflow.py              # JobMatchOrchestrator (Send fan-out + HITL + InMemorySaver)
 │       ├── tools.py                 # 9 explicit LangGraph @tool definitions & TOOL_CATALOG
-│       └── chat_agent.py            # JobMatchChatAgent (MessagesState + ToolNode + memory)
-└── tests/                           # 78 offline unit, graph, MCP, tool, and repo compliance tests
+│       ├── chat_agent.py            # Legacy single-agent ToolNode chat (JobMatchChatAgent)
+│       └── multi_agent.py           # Scoping agent + 4 allowlisted executor agents orchestrator
+└── tests/                           # 86 offline unit, graph, multi-agent, MCP, and repo tests
 ```
 
 ---
@@ -320,7 +353,7 @@ Validated offline with mocked LLM/HTTP boundaries, strict Pydantic v2 validation
 
 | Check | Tool | Coverage / Standard |
 |---|---|---|
-| **Unit, Graph & Repo Tests** | `pytest` | **78 offline tests** covering models, clients, LangGraph orchestration, HITL, retries, all 9 `@tool`s, MCP server, CLI, and repo compliance. |
+| **Unit, Graph & Repo Tests** | `pytest` | **86 offline tests** covering models, clients, multi-agent scoping/executors, LangGraph orchestration, HITL, retries, all 9 `@tool`s, MCP server, CLI, and repo compliance. |
 | **Code Formatting** | `black` | 88-character formatting across `src/` and `tests/`. |
 | **Static & Docstring Linting** | `ruff` | `E`, `F`, `I`, `UP`, `B`, `D`, and `DOC` rules (Google-style `Args`/`Returns`/`Attributes`/`Raises`). |
 | **Secret Scanning** | `pre-commit` + `betterleaks` | Blocks API keys, private keys, and sensitive files before every commit. |
