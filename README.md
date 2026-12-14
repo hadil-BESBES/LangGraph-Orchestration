@@ -34,12 +34,13 @@ Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any 
 ## Key Features
 
 - **Scoping + 4-Executor Multi-Agent Architecture:** A toolless `scoping_agent` (`0` tools) greets users, clarifies missing inputs, declines out-of-scope requests, and dispatches tasks sequentially to 4 strictly allowlisted executor agents (`agent_discovery`, `agent_matching`, `agent_cv`, `agent_application` — `3 / 2 / 3 / 1` split).
+- **Per-Agent Heterogeneous Model & Key Routing:** Assign each agent its own endpoint, model, API key, and temperature (`SCOPING_AGENT_LLM_*`, `MATCHING_AGENT_LLM_*`, `CV_AGENT_LLM_*`, `APPLICATION_AGENT_LLM_*`, `DISCOVERY_AGENT_LLM_*`) based on task strength—or inherit automatically from global `LLM_*` defaults.
 - **Stateful LangGraph Map-Reduce & HITL:** `JobMatchOrchestrator` coordinates `ingest_profile`, conditional job acquisition, optional human-in-the-loop `interrupt()` review (`--interactive`), parallel `Send` worker fan-out, and `operator.add` reduction.
 - **4 Self-Critique & Auto-Retry Subgraphs:** Generator-critic loops (`EvaluationCritic`, `DraftCritic`, `SkillGapCritic`, `ATSCoachingCritic`) backed by **Pydantic v2** schemas automatically catch malformed JSON, unfilled `[Placeholders]`, and score/skill contradictions.
 - **Hybrid Bilingual ATS CV Checker (`0–100%`):** Combines deterministic `pypdf` audits (extractability, length, contact signals, EN/FR ATS sections, formatting, and offer keyword `%`, works with `--no-llm`) with optional self-critiqued LLM coaching.
 - **Official MCP v2 Server (`job-search-agent`):** Exposes all 9 focused tools over `stdio` (with `stderr`-only logs) or `streamable-http` / `sse` via `uv run python mcp_server.py` or `uv run job-agent-mcp`.
 - **5 Free Zero-Key Live Job Boards + DuckDuckGo Intel:** Aggregates, cleans HTML, deduplicates, and Stage-1 pre-ranks offers (`3x` weight on `CDI`/`CDD`/contract match) from `Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, and `RemoteOK`, plus DuckDuckGo engineering stack detection.
-- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **86 offline `pytest` tests** in GitHub Actions CI, and `pre-commit` + `betterleaks` secret scanning.
+- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **91 offline `pytest` tests** in GitHub Actions CI, and `pre-commit` + `betterleaks` secret scanning.
 
 ---
 
@@ -133,10 +134,11 @@ Route: delegate | Agents: agent_cv, agent_discovery | Tools: check_cv_ats, searc
 ## Engineering & Design Decisions
 
 - **Least-Privilege Multi-Agent Split (`3 / 2 / 3 / 1`):** Splitting 9 tools across `scoping_agent` (`0` tools) and 4 hard-allowlisted executors (`ScopedExecutorAgent`) reduces tool-selection ambiguity on smaller local models (Ollama) and lets each agent's scope, prompts, and tool bindings be unit-tested in isolation.
+- **Tiered Model Routing by Strength:** Lightweight routing (`scoping_agent`) and retrieval (`agent_discovery`) can use fast, low-cost local or Groq/mini models, while `agent_matching` (scoring/critique), `agent_cv` (local RGPD Ollama or high-precision structured JSON), and `agent_application` (copywriting) can each point to stronger specialized providers.
 - **Hybrid Deterministic + LLM Execution:** High-frequency, objective checks (`pypdf` text/section/contact extraction, `CDI`/`CDD` normalization, Stage-1 weighted keyword pre-ranking, and DuckDuckGo tech-signal detection) run deterministically at zero token cost, reserving LLM calls strictly for semantic evaluation and copywriting.
 - **Bounded Self-Critique Loops over One-Shot Generation:** Rather than trusting raw LLM outputs, 4 LangGraph subgraphs validate every payload against **Pydantic v2** contracts and deterministic critics, feeding exact validation errors back to the generator up to `--max-retries`.
 - **RGPD / Privacy-by-Design:** Running against local Ollama keeps candidate CVs 100% on-premise with zero external PII transmission; external job-board APIs and DuckDuckGo only ever receive search keywords or company names.
-- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **86 deterministic tests** to run in ~1.5s inside GitHub Actions CI with zero external API keys or network calls.
+- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **91 deterministic tests** to run in ~1.5s inside GitHub Actions CI with zero external API keys or network calls.
 
 ---
 
@@ -153,18 +155,21 @@ uv sync
 Copy `.env.example` to `.env` (never commit `.env`), or pass `--base-url`, `--api-key`, `--model`, `--temperature` via CLI:
 
 ```env
-# Local Ollama (default, free & private)
+# Global default fallback (Local Ollama — free & private)
 LLM_BASE_URL=http://localhost:11434/v1
 LLM_API_KEY=ollama
 LLM_MODEL=gemma4:e4b
+LLM_TEMPERATURE=0.2
 ```
 
-| Variable | Default | Description |
+| Variable / Prefix | Default / Inherited | Recommended Strength Tier |
 |---|---|---|
-| `LLM_BASE_URL` | `http://localhost:11434/v1` | OpenAI-compatible endpoint URL (Ollama or cloud BYOK). |
-| `LLM_API_KEY` | `ollama` | API key (`ollama` for local, or your cloud provider secret). |
-| `LLM_MODEL` | `gemma4:e4b` | Model identifier served by the endpoint. |
-| `LLM_TEMPERATURE` | `0.2` | Sampling temperature (`0.0–2.0`). |
+| `LLM_{BASE_URL,API_KEY,MODEL,TEMPERATURE}` | `http://localhost:11434/v1` / `ollama` / `gemma4:e4b` / `0.2` | Global default fallback for all agents |
+| `SCOPING_AGENT_LLM_*` | Inherits from `LLM_*` | Fast low-latency router (e.g., `llama-3.1-8b-instant`, `temp=0.0`) |
+| `DISCOVERY_AGENT_LLM_*` | Inherits from `LLM_*` | Lightweight tool caller (most discovery tools are zero-LLM) |
+| `MATCHING_AGENT_LLM_*` | Inherits from `LLM_*` | Strong reasoning for scoring & self-critique (e.g., `gpt-4o-mini`) |
+| `CV_AGENT_LLM_*` | Inherits from `LLM_*` | High-precision structured JSON or local Ollama (RGPD CV privacy) |
+| `APPLICATION_AGENT_LLM_*` | Inherits from `LLM_*` | Strong copywriting for cover letters & outreach (e.g., `mistral-large-latest`) |
 
 ### 3. Start Using the Agent
 ```bash
@@ -324,7 +329,7 @@ LangGraph-Orchestration/
 │       ├── tools.py                     # 9 explicit LangGraph @tool definitions & TOOL_CATALOG
 │       ├── chat_agent.py                # Legacy single-agent ToolNode chat (JobMatchChatAgent)
 │       └── multi_agent.py               # Scoping agent + 4 allowlisted executor agents orchestrator
-└── tests/                               # 86 offline unit, graph, multi-agent, MCP, and repo tests
+└── tests/                               # 91 offline unit, graph, multi-agent, routing, MCP, and repo tests
 ```
 
 ---
@@ -356,7 +361,7 @@ Validated offline with mocked LLM/HTTP boundaries, strict Pydantic v2 validation
 
 | Check | Tool | Coverage / Standard |
 |---|---|---|
-| **Unit, Graph & Repo Tests** | `pytest` | **86 offline tests** covering models, clients, multi-agent scoping/executors, LangGraph orchestration, HITL, retries, all 9 `@tool`s, MCP server, CLI, and repo compliance. |
+| **Unit, Graph & Repo Tests** | `pytest` | **91 offline tests** covering models, clients, multi-agent scoping/executors, per-agent routing, LangGraph orchestration, HITL, retries, all 9 `@tool`s, MCP server, CLI, and repo compliance. |
 | **Code Formatting** | `black` | 88-character formatting across `src/` and `tests/`. |
 | **Static & Docstring Linting** | `ruff` | `E`, `F`, `I`, `UP`, `B`, `D`, and `DOC` rules (Google-style `Args`/`Returns`/`Attributes`/`Raises`). |
 | **Secret Scanning** | `pre-commit` + `betterleaks` | Blocks API keys, private keys, and sensitive files before every commit. |

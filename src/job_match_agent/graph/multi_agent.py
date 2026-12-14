@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -28,6 +28,7 @@ from job_match_agent.llm_client import (
     extract_json_object,
 )
 from job_match_agent.models import (
+    AgentLLMSettings,
     AgentRole,
     AgentSpec,
     AgentTask,
@@ -53,6 +54,7 @@ SCOPING_AGENT_SPEC = AgentSpec(
         "synthesize_multi_step_reply",
     ),
     allowed_tools=(),
+    recommended_tier="Fast Router (low-latency JSON)",
 )
 
 EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
@@ -69,6 +71,7 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
             "research_hiring_company",
         ),
         allowed_tools=("list_job_sources", "search_job_offers", "research_company"),
+        recommended_tier="Lightweight Tool Caller",
     ),
     AgentSpec(
         role="agent_matching",
@@ -82,6 +85,7 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
             "compare_cv_against_single_offer",
         ),
         allowed_tools=("match_and_rank_jobs", "compare_cv_to_offer"),
+        recommended_tier="Strong Reasoning (scoring & critique)",
     ),
     AgentSpec(
         role="agent_cv",
@@ -96,6 +100,7 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
             "analyze_skill_gaps_and_tailor_cv",
         ),
         allowed_tools=("import_cv_profile", "check_cv_ats", "analyze_skill_gaps"),
+        recommended_tier="High-Precision Structured / Local RGPD",
     ),
     AgentSpec(
         role="agent_application",
@@ -106,6 +111,7 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
         ),
         actions=("draft_application_bundle",),
         allowed_tools=("draft_application",),
+        recommended_tier="Strong Copywriting (outreach & letters)",
     ),
 )
 
@@ -497,6 +503,11 @@ class MultiAgentOrchestrator:
     """LangGraph coordinator wiring ``scoping_agent`` to 4 isolated executors.
 
     Attributes:
+        agent_llm_settings (AgentLLMSettings): Resolved per-agent LLM settings.
+        llm_clients_by_role (dict[AgentRole, SupportsJsonCompletion]): JSON
+            clients mapped per agent role.
+        chat_models_by_role (dict[ExecutorAgentRole, BaseChatModel]): Tool
+            calling chat models mapped per executor role.
         tools (list[BaseTool]): All 9 registered job-search tools.
         scoping_router (ScopingRouter): Toolless scoping and synthesis router.
         executors (dict[ExecutorAgentRole, ScopedExecutorAgent]): Map from each
@@ -511,43 +522,83 @@ class MultiAgentOrchestrator:
         tools: Sequence[BaseTool] | None = None,
         scoping_router: ScopingRouter | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
+        agent_llm_settings: AgentLLMSettings | None = None,
+        llm_clients_by_role: Mapping[AgentRole, SupportsJsonCompletion] | None = None,
+        chat_models_by_role: Mapping[ExecutorAgentRole, BaseChatModel] | None = None,
     ) -> None:
         """Initialize the multi-agent orchestrator and compile its LangGraph.
 
         Args:
-            settings: Runtime LLM endpoint settings (defaults to env).
-            llm_client: Optional ``SupportsJsonCompletion`` for scoping/tools.
-            chat_model: Optional pre-configured ``BaseChatModel`` for testing.
+            settings: Global fallback LLM endpoint settings (defaults to env).
+            llm_client: Optional shared ``SupportsJsonCompletion`` override.
+            chat_model: Optional shared ``BaseChatModel`` override for testing.
             tools: Optional custom pool of ``BaseTool`` instances.
             scoping_router: Optional pre-configured ``ScopingRouter`` instance.
             checkpointer: Optional LangGraph checkpointer (defaults to
                 ``InMemorySaver``).
+            agent_llm_settings: Optional resolved per-agent LLM settings.
+            llm_clients_by_role: Optional per-role ``SupportsJsonCompletion`` map.
+            chat_models_by_role: Optional per-executor ``BaseChatModel`` map.
         """
-        self._settings = settings or LLMSettings.from_env()
-        self._llm_client = llm_client or LangChainOpenAIClient(settings=self._settings)
+        self.agent_llm_settings = agent_llm_settings or (
+            AgentLLMSettings.from_default(settings)
+            if settings is not None
+            else AgentLLMSettings.from_env()
+        )
+        self._settings = settings or self.agent_llm_settings.default
+
+        explicit_json_clients = dict(llm_clients_by_role or {})
+        self.llm_clients_by_role: dict[AgentRole, SupportsJsonCompletion] = {}
+        for spec in ALL_AGENT_SPECS:
+            role: AgentRole = spec.role
+            if role in explicit_json_clients:
+                self.llm_clients_by_role[role] = explicit_json_clients[role]
+            elif llm_client is not None:
+                self.llm_clients_by_role[role] = llm_client
+            else:
+                self.llm_clients_by_role[role] = LangChainOpenAIClient(
+                    settings=self.agent_llm_settings.for_role(role)
+                )
+
+        self._llm_client = self.llm_clients_by_role["scoping_agent"]
         self.tools: list[BaseTool] = (
             list(tools)
             if tools is not None
             else build_agent_tools(
                 llm_client=self._llm_client,
                 settings=self._settings,
+                llm_clients_by_role=self.llm_clients_by_role,
+                agent_llm_settings=self.agent_llm_settings,
             )
         )
-        self._chat_model: BaseChatModel = chat_model or ChatOpenAI(
-            base_url=self._settings.base_url,
-            api_key=self._settings.api_key,
-            model=self._settings.model,
-            temperature=self._settings.temperature,
-            timeout=120.0,
-        )
+
+        explicit_chat_models = dict(chat_models_by_role or {})
+        self.chat_models_by_role: dict[ExecutorAgentRole, BaseChatModel] = {}
+        for spec in EXECUTOR_AGENT_SPECS:
+            exec_role: ExecutorAgentRole = spec.role  # type: ignore[assignment]
+            if exec_role in explicit_chat_models:
+                self.chat_models_by_role[exec_role] = explicit_chat_models[exec_role]
+            elif chat_model is not None:
+                self.chat_models_by_role[exec_role] = chat_model
+            else:
+                role_settings = self.agent_llm_settings.for_role(exec_role)
+                self.chat_models_by_role[exec_role] = ChatOpenAI(
+                    base_url=role_settings.base_url,
+                    api_key=role_settings.api_key,
+                    model=role_settings.model,
+                    temperature=role_settings.temperature,
+                    timeout=120.0,
+                )
+
+        self._chat_model = self.chat_models_by_role["agent_discovery"]
         self.scoping_router = scoping_router or ScopingRouter(
-            llm_client=self._llm_client
+            llm_client=self.llm_clients_by_role["scoping_agent"]
         )
         self.executors: dict[ExecutorAgentRole, ScopedExecutorAgent] = {
             spec.role: ScopedExecutorAgent(  # type: ignore[misc]
                 spec=spec,
                 all_tools=self.tools,
-                chat_model=self._chat_model,
+                chat_model=self.chat_models_by_role[spec.role],  # type: ignore[index]
             )
             for spec in EXECUTOR_AGENT_SPECS
         }

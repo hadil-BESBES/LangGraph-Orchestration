@@ -349,7 +349,7 @@ def test_mcp_cli_parser_main_dispatch_and_root_wrapper(
 
     monkeypatch.setattr(
         "job_match_agent.mcp_server.create_mcp_server",
-        lambda settings=None: _DummyServer(),
+        lambda settings=None, **kwargs: _DummyServer(),
     )
 
     assert main([]) == 0
