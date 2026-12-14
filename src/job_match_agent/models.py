@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from typing import Literal
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class LLMSettings(BaseModel):
@@ -533,3 +534,134 @@ class ATSCompatibilityReport(BaseModel):
         if self.ats_score_percent >= 60:
             return "Needs Polish"
         return "High Risk"
+
+
+ExecutorAgentRole = Literal[
+    "agent_discovery",
+    "agent_matching",
+    "agent_cv",
+    "agent_application",
+]
+AgentRole = Literal[
+    "scoping_agent",
+    "agent_discovery",
+    "agent_matching",
+    "agent_cv",
+    "agent_application",
+]
+ScopingAction = Literal["direct_reply", "clarify", "delegate"]
+
+
+class AgentSpec(BaseModel):
+    """Immutable specification defining one agent's scope, actions, and tools.
+
+    Attributes:
+        role (AgentRole): Canonical graph node identifier for the agent.
+        display_name (str): Human-readable title displayed in CLI/docs.
+        scope (str): Clear boundary of what the agent is responsible for.
+        actions (tuple[str, ...]): Defined actions the agent is authorized to
+            perform.
+        allowed_tools (tuple[str, ...]): Hard-enforced allowlist of ``@tool``
+            names bound to this agent (empty for ``scoping_agent``).
+    """
+
+    model_config = ConfigDict(frozen=True, str_strip_whitespace=True)
+
+    role: AgentRole
+    display_name: str = Field(min_length=1)
+    scope: str = Field(min_length=1)
+    actions: tuple[str, ...] = Field(default_factory=tuple)
+    allowed_tools: tuple[str, ...] = Field(default_factory=tuple)
+
+
+class AgentTask(BaseModel):
+    """A scoped task assigned by the scoping agent to one executor agent.
+
+    Attributes:
+        agent (ExecutorAgentRole): Target executor agent role.
+        instruction (str): Focused task prompt passed to the executor agent.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    agent: ExecutorAgentRole
+    instruction: str = Field(min_length=1)
+
+
+class ScopingDecision(BaseModel):
+    """Validated routing decision emitted by the scoping agent.
+
+    Attributes:
+        action (ScopingAction): Routing outcome (``direct_reply``, ``clarify``,
+            or ``delegate``).
+        reply (str): Direct greeting, clarification question, or out-of-scope
+            response when ``action`` is ``direct_reply`` or ``clarify``.
+        tasks (list[AgentTask]): Ordered list of executor tasks when
+            ``action`` is ``delegate``.
+        reasoning (str): Brief routing rationale for observability and testing.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    action: ScopingAction
+    reply: str = Field(default="")
+    tasks: list[AgentTask] = Field(default_factory=list)
+    reasoning: str = Field(default="")
+
+    @model_validator(mode="after")
+    def validate_action_payload(self) -> ScopingDecision:
+        """Ensure delegated decisions carry tasks and direct replies carry text.
+
+        Returns:
+            The validated ``ScopingDecision`` instance.
+
+        Raises:
+            ValueError: If ``delegate`` has no tasks or ``direct_reply`` /
+                ``clarify`` has an empty ``reply``.
+        """
+        if self.action == "delegate" and not self.tasks:
+            raise ValueError("action='delegate' requires at least one task.")
+        if self.action in {"direct_reply", "clarify"} and not self.reply.strip():
+            raise ValueError(
+                f"action='{self.action}' requires a non-empty reply string."
+            )
+        return self
+
+
+class ExecutorTrace(BaseModel):
+    """Execution record produced by a single specialized executor agent.
+
+    Attributes:
+        agent (ExecutorAgentRole): Executor role that handled the task.
+        instruction (str): Scoped instruction assigned to the executor.
+        reply (str): Final natural-language output returned by the executor.
+        tool_calls_made (list[str]): Ordered names of allowed tools invoked.
+    """
+
+    agent: ExecutorAgentRole
+    instruction: str = Field(min_length=1)
+    reply: str = Field(default="")
+    tool_calls_made: list[str] = Field(default_factory=list)
+
+
+class MultiAgentTurnResult(BaseModel):
+    """Structured outcome of one user turn through the multi-agent graph.
+
+    Attributes:
+        action (ScopingAction): Routing action chosen by the scoping agent.
+        reply (str): Final assistant reply shown to the user.
+        agents_invoked (list[ExecutorAgentRole]): Ordered executor roles that
+            executed during this turn.
+        tool_calls_made (list[str]): Flattened list of tool names invoked across
+            all executed agents.
+        traces (list[ExecutorTrace]): Per-executor execution traces for auditing
+            and unit testing.
+        thread_id (str): LangGraph checkpoint thread identifier.
+    """
+
+    action: ScopingAction
+    reply: str
+    agents_invoked: list[ExecutorAgentRole] = Field(default_factory=list)
+    tool_calls_made: list[str] = Field(default_factory=list)
+    traces: list[ExecutorTrace] = Field(default_factory=list)
+    thread_id: str = Field(default="default", min_length=1)

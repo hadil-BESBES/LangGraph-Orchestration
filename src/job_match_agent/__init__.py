@@ -13,8 +13,12 @@ from job_match_agent.company_researcher import (
 )
 from job_match_agent.cv_parser import CVProfileParser, PdfTextExtractor
 from job_match_agent.graph import (
+    ALL_AGENT_SPECS,
     JobMatchChatAgent,
     JobMatchOrchestrator,
+    MultiAgentOrchestrator,
+    ScopedExecutorAgent,
+    ScopingRouter,
     build_agent_tools,
 )
 from job_match_agent.job_source import (
@@ -32,6 +36,8 @@ from job_match_agent.llm_client import LangChainOpenAIClient, OpenAICompatibleCl
 from job_match_agent.matcher import JobMatchAgent
 from job_match_agent.mcp_server import create_mcp_server
 from job_match_agent.models import (
+    AgentSpec,
+    AgentTask,
     ApplicationDraftPayload,
     ApplicationDraftResult,
     ATSCheckItem,
@@ -45,10 +51,13 @@ from job_match_agent.models import (
     CompanySummaryPayload,
     CritiqueVerdict,
     CVBulletSuggestion,
+    ExecutorTrace,
     JobMatchResult,
     JobOffer,
     LLMSettings,
+    MultiAgentTurnResult,
     RoadmapMilestone,
+    ScopingDecision,
     SkillGapPayload,
     SkillGapReport,
     ToolDescriptor,
@@ -58,6 +67,9 @@ from job_match_agent.skill_gap_advisor import SkillGapAdvisor, SkillGapCritic
 
 __all__ = [
     "__version__",
+    "ALL_AGENT_SPECS",
+    "AgentSpec",
+    "AgentTask",
     "ApplicationDraftPayload",
     "ApplicationDraftResult",
     "ApplicationDrafter",
@@ -82,6 +94,7 @@ __all__ = [
     "DeterministicATSAuditor",
     "DraftCritic",
     "DuckDuckGoCompanySearcher",
+    "ExecutorTrace",
     "HimalayasJobSource",
     "JobAgent",
     "JobMatchAgent",
@@ -93,6 +106,8 @@ __all__ = [
     "JsonJobSource",
     "LLMSettings",
     "LangChainOpenAIClient",
+    "MultiAgentOrchestrator",
+    "MultiAgentTurnResult",
     "MultiSourceJobAggregator",
     "OpenAICompatibleClient",
     "PdfTextExtractor",
@@ -100,6 +115,9 @@ __all__ = [
     "RemoteOKJobSource",
     "RemotiveJobSource",
     "RoadmapMilestone",
+    "ScopedExecutorAgent",
+    "ScopingDecision",
+    "ScopingRouter",
     "SingleOfferLoader",
     "SkillGapAdvisor",
     "SkillGapCritic",
