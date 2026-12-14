@@ -507,6 +507,16 @@ def test_mermaid_topology_and_cli_agents_graph_chat(
     monkeypatch.setattr(cli, "_read_chat_input", lambda: next(inputs))
     assert cli.run(["chat", "--thread-id", "cli-ma-1"]) == 0
     chat_out = console.export_text()
-    assert "Hello! How can I help you today? I can:" in chat_out
+    assert "Hello! How can I help you today? I can help you with:" in chat_out
+    for expected_line in (
+        "Job Discovery:",
+        "Job Matching:",
+        "Match and rank fetched job offers against your profile",
+        "Match and score a proposed external job offer against your profile",
+        "CV & ATS Analysis:",
+        "Application Drafting:",
+        "Where do you want to start?",
+    ):
+        assert expected_line in chat_out
     assert "Route: direct_reply | Agents: scoping_agent | Tools: none" in chat_out
     assert "Hello from the scoping agent!" in chat_out

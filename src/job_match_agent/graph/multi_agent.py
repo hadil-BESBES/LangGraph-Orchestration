@@ -118,6 +118,21 @@ AGENT_SPECS_BY_ROLE: dict[AgentRole, AgentSpec] = {
     spec.role: spec for spec in ALL_AGENT_SPECS
 }
 
+_GREETING_SECTION_TITLES: dict[ExecutorAgentRole, str] = {
+    "agent_discovery": "Job Discovery",
+    "agent_matching": "Job Matching",
+    "agent_cv": "CV & ATS Analysis",
+    "agent_application": "Application Drafting",
+}
+
+_MULTI_AGENT_TOOL_LABELS: dict[str, str] = {
+    **_FRIENDLY_TOOL_LABELS,
+    "match_and_rank_jobs": "Match and rank fetched job offers against your profile",
+    "compare_cv_to_offer": (
+        "Match and score a proposed external job offer against your profile"
+    ),
+}
+
 
 class MultiAgentState(TypedDict, total=False):
     """Shared state circulating across the scoping and executor nodes."""
@@ -740,28 +755,34 @@ class MultiAgentOrchestrator:
         )
 
     def build_greeting(self) -> str:
-        """Build the startup greeting listing all 9 agent capabilities.
+        """Build the startup greeting grouped by specialized agent domain.
 
         Returns:
             Formatted greeting introducing the multi-agent assistant.
         """
-        by_name = {
+        tools_by_name = {tool.name: tool for tool in self.tools}
+        descriptions_by_name = {
             descriptor.name: descriptor.description for descriptor in TOOL_CATALOG
         }
-        capabilities: list[str] = []
-        for tool in self.tools:
-            label = (
-                _FRIENDLY_TOOL_LABELS.get(tool.name)
-                or by_name.get(tool.name)
-                or tool.description.strip()
-            )
-            capabilities.append(f"- {label}")
-        lines = [
-            "Hello! How can I help you today? I can:",
-            *capabilities,
-            "",
-            "Where do you want to start?",
-        ]
+        lines: list[str] = ["Hello! How can I help you today? I can help you with:"]
+        for spec in EXECUTOR_AGENT_SPECS:
+            role: ExecutorAgentRole = spec.role  # type: ignore[assignment]
+            section_bullets: list[str] = []
+            for tool_name in spec.allowed_tools:
+                if tool_name not in tools_by_name:
+                    continue
+                label = (
+                    _MULTI_AGENT_TOOL_LABELS.get(tool_name)
+                    or descriptions_by_name.get(tool_name)
+                    or tools_by_name[tool_name].description.strip()
+                )
+                section_bullets.append(f"- {label}")
+            if section_bullets:
+                section_title = _GREETING_SECTION_TITLES.get(role, spec.display_name)
+                lines.append("")
+                lines.append(f"{section_title}:")
+                lines.extend(section_bullets)
+        lines.extend(["", "Where do you want to start?"])
         return "\n".join(lines)
 
     def render_mermaid(self) -> str:
