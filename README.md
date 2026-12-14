@@ -11,6 +11,16 @@
   [![OpenAI Compatible](https://img.shields.io/badge/OpenAI-BYOK-412991?style=flat&logo=openai)](https://platform.openai.com/)
   [![uv](https://img.shields.io/badge/uv-Package%20Manager-DE5FE9?style=flat&logo=uv)](https://docs.astral.sh/uv/)
   [![License](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+
+  <p>
+    <a href="#key-features">Features</a> •
+    <a href="#architecture-pipeline">Architecture</a> •
+    <a href="#demo--sample-output">Demo</a> •
+    <a href="#quick-start">Quick Start</a> •
+    <a href="#agent-tools-tool--capabilities">Tools</a> •
+    <a href="#mcp-integration-claude-desktop--cursor">MCP Server</a> •
+    <a href="#quality-testing--devsecops">Quality &amp; CI</a>
+  </p>
 </div>
 
 <br/>
@@ -18,26 +28,6 @@
 **Job-Search-Agent** is a production-minded **multi-agent LangGraph system** and **Model Context Protocol ([MCP](https://modelcontextprotocol.io/)) v2 server** (`job-search-agent`) that automates bilingual **English / French** job hunting (`CDI`, `CDD`, `Full-time`, `Internship`). It parses PDF CVs, runs hybrid **`0–100%` ATS compatibility audits**, aggregates live postings across **5 zero-API-key job boards**, scores opportunities via parallel map-reduce fan-out with **4 self-critique subgraphs**, researches hiring companies, builds upskilling roadmaps, and drafts tailored outreach—without fabricating candidate credentials.
 
 Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any **Bring-Your-Own-Key (BYOK)** OpenAI-compatible provider (OpenAI, Groq, OpenRouter, Mistral), or plug all 9 tools directly into **Claude Desktop**, **Cursor**, or external LangGraph agents via `uv run python mcp_server.py`.
-
----
-
-## Table of Contents
-
-- [Key Features](#key-features)
-- [Demo & Sample Output](#demo--sample-output)
-- [Engineering & Design Decisions](#engineering--design-decisions)
-- [Architecture Pipeline](#architecture-pipeline)
-- [Quick Start](#quick-start)
-- [Agent Tools (`@tool`) & Capabilities](#agent-tools-tool--capabilities)
-- [MCP Integration (Claude Desktop / Cursor)](#mcp-integration-claude-desktop--cursor)
-- [CLI Commands & Common Examples](#cli-commands--common-examples)
-- [Project Structure](#project-structure)
-- [Configuration](#configuration)
-- [Data & Services (Privacy-by-Design)](#data--services-privacy-by-design)
-- [What It Won't Do](#what-it-wont-do)
-- [Quality, Testing & DevSecOps](#quality-testing--devsecops)
-- [Troubleshooting](#troubleshooting)
-- [License](#license)
 
 ---
 
@@ -50,6 +40,47 @@ Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any 
 - **Official MCP v2 Server (`job-search-agent`):** Exposes all 9 focused tools over `stdio` (with `stderr`-only logs) or `streamable-http` / `sse` via `uv run python mcp_server.py` or `uv run job-agent-mcp`.
 - **5 Free Zero-Key Live Job Boards + DuckDuckGo Intel:** Aggregates, cleans HTML, deduplicates, and Stage-1 pre-ranks offers (`3x` weight on `CDI`/`CDD`/contract match) from `Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, and `RemoteOK`, plus DuckDuckGo engineering stack detection.
 - **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **86 offline `pytest` tests** in GitHub Actions CI, and `pre-commit` + `betterleaks` secret scanning.
+
+---
+
+## Architecture Pipeline
+
+![Job-Search-Agent Excalidraw Architecture](./docs/assets/architecture-pipeline.svg)
+
+1. **Entry Points (`CLI` & `MCP v2 Server`):** Interact via Rich terminal commands (mirrored to `.cache/live_terminal.log` for Wave Terminal) or expose the 9 tools over `stdio` / `streamable-http` using `mcp>=2.0.0`.
+2. **LangGraph Multi-Agent Core (`MultiAgentOrchestrator` + `InMemorySaver`):** `scoping_agent` emits a validated `ScopingDecision` (`direct_reply`, `clarify`, or `delegate`), dispatching ordered tasks to strictly isolated executors powered by parallel `Send` fan-out, HITL `interrupt()`, and 4 self-critique retry loops:
+
+| Agent Role | Scope | Allowed Tools |
+|---|---|---|
+| `scoping_agent` | Entry gatekeeper: greets, clarifies missing inputs, declines out-of-scope asks, delegates, and synthesizes multi-step replies. | *(none — router only)* |
+| `agent_discovery` | Job board discovery, live/local offer search with Stage-1 pre-ranking, and public company research. | `list_job_sources`, `search_job_offers`, `research_company` |
+| `agent_matching` | Deep candidate-to-offer compatibility scoring, ranking, and single-offer comparison. | `match_and_rank_jobs`, `compare_cv_to_offer` |
+| `agent_cv` | PDF CV parsing, hybrid ATS compatibility auditing (`0–100%`), skill-gap analysis, and CV tailoring. | `import_cv_profile`, `check_cv_ats`, `analyze_skill_gaps` |
+| `agent_application` | Tailored cover letters, recruiter emails, and LinkedIn outreach copywriting. | `draft_application` |
+
+3. **Privacy-First Backends & CI/CD:** `LangChainOpenAIClient` (with 3-tier JSON/structured fallback for local Ollama and BYOK endpoints), 5 public job APIs, DuckDuckGo search, gitignored local files, and `betterleaks` pre-commit protection.
+
+<details>
+<summary>View compiled LangGraph Mermaid source (CLI: <code>uv run job-agent graph --multi-agent</code>)</summary>
+
+```mermaid
+flowchart TD
+    START([START]) --> SCOPE["scoping_agent<br/>(0 tools — Greet / Clarify / Plan)"]
+    SCOPE -->|direct_reply or clarify| END([END])
+    SCOPE -->|delegate| DISPATCH["dispatch_task<br/>(Next Scoped Step)"]
+    DISPATCH -->|agent_discovery| DISC["agent_discovery (3 tools)"]
+    DISPATCH -->|agent_matching| MATCH["agent_matching (2 tools)"]
+    DISPATCH -->|agent_cv| CV["agent_cv (3 tools)"]
+    DISPATCH -->|agent_application| APP["agent_application (1 tool)"]
+    DISC --> DISPATCH
+    MATCH --> DISPATCH
+    CV --> DISPATCH
+    APP --> DISPATCH
+    DISPATCH -->|all tasks complete| SYNTH["synthesize_response"]
+    SYNTH --> END
+```
+
+</details>
 
 ---
 
@@ -109,48 +140,6 @@ Route: delegate | Agents: agent_cv, agent_discovery | Tools: check_cv_ats, searc
 
 ---
 
-## Architecture Pipeline
-
-![Job-Search-Agent Excalidraw Architecture](./docs/assets/architecture-pipeline.svg)
-
-1. **Layer 1 — Entry Points (`CLI` & `MCP v2 Server`):** Interact via Rich terminal commands (mirrored to `.cache/live_terminal.log` for Wave Terminal) or expose the 9 tools over `stdio` / `streamable-http` using `mcp>=2.0.0`.
-2. **Layer 2 — Multi-Agent Scoping & Routing (`MultiAgentOrchestrator`):** `scoping_agent` emits a validated `ScopingDecision` (`direct_reply`, `clarify`, or `delegate`), dispatching ordered steps to strictly isolated executors via `InMemorySaver` checkpointing:
-
-| Agent Role | Scope | Allowed Tools |
-|---|---|---|
-| `scoping_agent` | Entry gatekeeper: greets, clarifies missing inputs, declines out-of-scope asks, delegates, and synthesizes multi-step replies. | *(none — router only)* |
-| `agent_discovery` | Job board discovery, live/local offer search with Stage-1 pre-ranking, and public company research. | `list_job_sources`, `search_job_offers`, `research_company` |
-| `agent_matching` | Deep candidate-to-offer compatibility scoring, ranking, and single-offer comparison. | `match_and_rank_jobs`, `compare_cv_to_offer` |
-| `agent_cv` | PDF CV parsing, hybrid ATS compatibility auditing (`0–100%`), skill-gap analysis, and CV tailoring. | `import_cv_profile`, `check_cv_ats`, `analyze_skill_gaps` |
-| `agent_application` | Tailored cover letters, recruiter emails, and LinkedIn outreach copywriting. | `draft_application` |
-
-3. **Layer 3 — Core LangGraph Pipelines & 4 Self-Critique Subgraphs:** `JobMatchOrchestrator` executes `ingest_profile` → `acquire_jobs` / `load_single_offer` → optional `human_review_gate` (`interrupt()`) → parallel `Send` fan-out (`evaluate_offer <-> critique_evaluation`) → `rank_and_filter`, alongside specialized `ApplicationDrafter`, `SkillGapAdvisor`, and `ATSCompatibilityChecker` subgraphs.
-4. **Layer 4 — Privacy-First Backends & DevSecOps:** `LangChainOpenAIClient` (with 3-tier JSON/structured fallback for Ollama and BYOK endpoints), 5 public job APIs, DuckDuckGo search, gitignored local files, and `betterleaks` pre-commit protection.
-
-<details>
-<summary>View compiled LangGraph Mermaid source (CLI: <code>uv run job-agent graph</code>)</summary>
-
-```mermaid
-flowchart TD
-    START([START]) --> SCOPE["scoping_agent<br/>(0 tools — Greet / Clarify / Plan)"]
-    SCOPE -->|direct_reply or clarify| END([END])
-    SCOPE -->|delegate| DISPATCH["dispatch_task<br/>(Next Scoped Step)"]
-    DISPATCH -->|agent_discovery| DISC["agent_discovery (3 tools)"]
-    DISPATCH -->|agent_matching| MATCH["agent_matching (2 tools)"]
-    DISPATCH -->|agent_cv| CV["agent_cv (3 tools)"]
-    DISPATCH -->|agent_application| APP["agent_application (1 tool)"]
-    DISC --> DISPATCH
-    MATCH --> DISPATCH
-    CV --> DISPATCH
-    APP --> DISPATCH
-    DISPATCH -->|all tasks complete| SYNTH["synthesize_response"]
-    SYNTH --> END
-```
-
-</details>
-
----
-
 ## Quick Start
 
 ### 1. Install Dependencies
@@ -161,13 +150,21 @@ uv sync
 ```
 
 ### 2. Configure Your AI Endpoint (`.env`)
-Copy `.env.example` to `.env` (never commit `.env`):
+Copy `.env.example` to `.env` (never commit `.env`), or pass `--base-url`, `--api-key`, `--model`, `--temperature` via CLI:
+
 ```env
 # Local Ollama (default, free & private)
 LLM_BASE_URL=http://localhost:11434/v1
 LLM_API_KEY=ollama
 LLM_MODEL=gemma4:e4b
 ```
+
+| Variable | Default | Description |
+|---|---|---|
+| `LLM_BASE_URL` | `http://localhost:11434/v1` | OpenAI-compatible endpoint URL (Ollama or cloud BYOK). |
+| `LLM_API_KEY` | `ollama` | API key (`ollama` for local, or your cloud provider secret). |
+| `LLM_MODEL` | `gemma4:e4b` | Model identifier served by the endpoint. |
+| `LLM_TEMPERATURE` | `0.2` | Sampling temperature (`0.0–2.0`). |
 
 ### 3. Start Using the Agent
 ```bash
@@ -302,7 +299,7 @@ LangGraph-Orchestration/
 ├── pyproject.toml                       # uv dependencies, CLI/MCP entrypoints, black & ruff (D/DOC) config
 ├── mcp_server.py                        # Root launcher for `uv run python mcp_server.py`
 ├── docs/
-│   └── assets/architecture-pipeline.svg # Excalidraw-style 4-layer architecture diagram
+│   └── assets/architecture-pipeline.svg # Excalidraw-style architecture overview diagram
 ├── AGENTS.md                            # Engineering, GitOps, security, and skill guardrails
 ├── .agents/skills/                      # Reusable skills (git-ops, python-quality, langgraph-orchestration, ...)
 ├── .github/workflows/ci.yml             # GitHub Actions CI (DoD, black, ruff, pytest, betterleaks)
@@ -332,22 +329,9 @@ LangGraph-Orchestration/
 
 ---
 
-## Configuration
+## Privacy & Guardrails
 
-All AI settings are loaded from environment variables (or CLI flags `--base-url`, `--api-key`, `--model`, `--temperature`):
-
-| Variable | Default | Description |
-|---|---|---|
-| `LLM_BASE_URL` | `http://localhost:11434/v1` | OpenAI-compatible endpoint URL (Ollama or cloud BYOK). |
-| `LLM_API_KEY` | `ollama` | API key (`ollama` for local, or your cloud provider secret). |
-| `LLM_MODEL` | `gemma4:e4b` | Model identifier served by the endpoint. |
-| `LLM_TEMPERATURE` | `0.2` | Sampling temperature (`0.0–2.0`). |
-
----
-
-## Data & Services (Privacy-by-Design)
-
-Transparency on what talks to what—and what data leaves your machine:
+### Data & Services (Privacy-by-Design)
 
 | Service / Target | When Used | What Is Sent |
 |---|---|---|
@@ -357,9 +341,7 @@ Transparency on what talks to what—and what data leaves your machine:
 | **DuckDuckGo** (`html.duckduckgo.com`, `api.duckduckgo.com`) | `research` / `research_company` | Only the target company name and focus query—never your CV. |
 | **Local Files (`*.pdf`, `*.local.json`, `.env`, `.cache/`)** | Always | Kept strictly local and gitignored (blocked from commits by `betterleaks`). |
 
----
-
-## What It Won't Do
+### What It Won't Do
 
 - **Never invents credentials or experience** on your CV, cover letters, or skill-gap bullet suggestions.
 - **Never submits applications or sends emails/LinkedIn messages** automatically—it drafts and scores; you review and send.
