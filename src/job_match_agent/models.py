@@ -245,20 +245,6 @@ class ToolDescriptor(BaseModel):
     uses_llm: bool = Field(default=False)
 
 
-class ChatTurnResult(BaseModel):
-    """Structured result of one conversational turn with ``JobMatchChatAgent``.
-
-    Attributes:
-        reply (str): Final assistant message returned to the user.
-        tool_calls_made (list[str]): Ordered names of tools invoked during the turn.
-        thread_id (str): Checkpoint thread identifier for multi-turn memory.
-    """
-
-    reply: str
-    tool_calls_made: list[str] = Field(default_factory=list)
-    thread_id: str = Field(default="default", min_length=1)
-
-
 class ApplicationDraftPayload(BaseModel):
     """Validated JSON payload returned by the LLM for application drafting.
 

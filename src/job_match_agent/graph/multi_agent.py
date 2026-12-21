@@ -17,14 +17,11 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 from pydantic import ValidationError
 
-from job_match_agent.graph.chat_agent import (
-    _FRIENDLY_TOOL_LABELS,
-    _extract_turn_details,
-)
 from job_match_agent.graph.tools import TOOL_CATALOG, build_agent_tools
 from job_match_agent.llm_client import (
     LangChainOpenAIClient,
     SupportsJsonCompletion,
+    _extract_message_text,
     extract_json_object,
 )
 from job_match_agent.models import (
@@ -132,12 +129,58 @@ _GREETING_SECTION_TITLES: dict[ExecutorAgentRole, str] = {
 }
 
 _MULTI_AGENT_TOOL_LABELS: dict[str, str] = {
-    **_FRIENDLY_TOOL_LABELS,
+    "list_job_sources": "List available job sources",
+    "search_job_offers": "Search job offers from available sources",
+    "import_cv_profile": "Parse your CV PDF into a validated CandidateProfile",
     "match_and_rank_jobs": "Match and rank fetched job offers against your profile",
     "compare_cv_to_offer": (
         "Match and score a proposed external job offer against your profile"
     ),
+    "draft_application": (
+        "Draft a tailored cover letter, recruiter email, and LinkedIn message"
+    ),
+    "analyze_skill_gaps": (
+        "Analyze skill gaps, suggest CV improvements, and build an upskilling roadmap"
+    ),
+    "research_company": ("Research a company (products, tech stack, and recent news)"),
+    "check_cv_ats": ("Check if your CV is ATS-compatible (score % and concrete fixes)"),
 }
+
+
+def _extract_turn_details(
+    messages: Sequence[BaseMessage],
+) -> tuple[str, list[str]]:
+    """Extract the final assistant reply and tool names invoked in the latest turn.
+
+    Args:
+        messages: Full thread message history returned by ``MessagesState``.
+
+    Returns:
+        A ``(reply_text, tool_calls_made)`` tuple for the most recent turn.
+    """
+    last_human_idx = -1
+    for idx, msg in enumerate(messages):
+        if isinstance(msg, HumanMessage):
+            last_human_idx = idx
+
+    turn_messages = messages[last_human_idx + 1 :] if last_human_idx >= 0 else messages
+    tool_calls_made: list[str] = []
+    for msg in turn_messages:
+        if isinstance(msg, AIMessage) and msg.tool_calls:
+            for call in msg.tool_calls:
+                name = call.get("name")
+                if isinstance(name, str) and name:
+                    tool_calls_made.append(name)
+
+    reply = ""
+    for msg in reversed(turn_messages):
+        if isinstance(msg, AIMessage):
+            try:
+                reply = _extract_message_text(msg)
+                break
+            except Exception:
+                continue
+    return reply, tool_calls_made
 
 
 class MultiAgentState(TypedDict, total=False):

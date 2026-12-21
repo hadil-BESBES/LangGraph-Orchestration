@@ -22,7 +22,6 @@ from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph import (
     ALL_AGENT_SPECS,
     TOOL_CATALOG,
-    JobMatchChatAgent,
     JobMatchOrchestrator,
     MultiAgentOrchestrator,
 )
@@ -459,11 +458,6 @@ class JobAgentCLI:
             help="Render the evaluation/self-critique worker subgraph instead.",
         )
         graph_parser.add_argument(
-            "--chat",
-            action="store_true",
-            help="Render the single-agent ToolNode chat graph instead.",
-        )
-        graph_parser.add_argument(
             "--multi-agent",
             action="store_true",
             help="Render the scoping + 4 executor multi-agent graph instead.",
@@ -493,11 +487,6 @@ class JobAgentCLI:
             type=str,
             default="chat-default",
             help="Checkpoint thread ID preserving multi-turn chat memory.",
-        )
-        chat_parser.add_argument(
-            "--single-agent",
-            action="store_true",
-            help="Use the legacy single-agent ToolNode loop instead of multi-agent.",
         )
         self._add_llm_override_args(chat_parser)
 
@@ -1605,13 +1594,6 @@ class JobAgentCLI:
                 chat_model=self._chat_model,
             )
             mermaid = multi_agent.render_mermaid()
-        elif getattr(args, "chat", False):
-            chat_agent = JobMatchChatAgent(
-                settings=LLMSettings(),
-                llm_client=client,
-                chat_model=self._chat_model,
-            )
-            mermaid = chat_agent.render_mermaid()
         else:
             orchestrator = JobMatchOrchestrator(llm_client=client)
             mermaid = orchestrator.render_mermaid(include_worker=args.subgraph)
@@ -1693,7 +1675,7 @@ class JobAgentCLI:
             return "exit"
 
     def _run_chat(self, args: argparse.Namespace) -> int:
-        """Run an interactive multi-turn chat loop (multi-agent by default).
+        """Run an interactive multi-turn multi-agent chat loop.
 
         Args:
             args: Parsed CLI arguments for ``chat``.
@@ -1703,36 +1685,6 @@ class JobAgentCLI:
         """
         agent_settings = self._resolve_agent_llm_settings(args)
         settings = agent_settings.default
-        use_single_agent = bool(getattr(args, "single_agent", False))
-
-        if use_single_agent:
-            client = self._llm_client or LangChainOpenAIClient(settings=settings)
-            chat_agent = JobMatchChatAgent(
-                settings=settings,
-                llm_client=client,
-                chat_model=self._chat_model,
-            )
-            greeting = chat_agent.build_greeting()
-            self._console.print(
-                Panel(
-                    f"[dim]Model: {settings.model} | Mode: single-agent | "
-                    f"Thread: {args.thread_id} (type 'exit' to quit)[/dim]\n\n"
-                    f"{greeting}",
-                    title="LangGraph Interactive Agent Chat",
-                )
-            )
-            while True:
-                user_input = self._read_chat_input()
-                if not user_input or user_input.lower() in {"exit", "quit"}:
-                    self._console.print("[dim]Ending chat session.[/dim]")
-                    break
-                turn = chat_agent.chat(user_input, thread_id=args.thread_id)
-                tools_label = (
-                    ", ".join(turn.tool_calls_made) if turn.tool_calls_made else "none"
-                )
-                self._console.print(f"[dim]Tools invoked: {tools_label}[/dim]")
-                self._console.print(Panel(turn.reply or "(no response)", title="Agent"))
-            return 0
 
         orchestrator = MultiAgentOrchestrator(
             settings=settings,

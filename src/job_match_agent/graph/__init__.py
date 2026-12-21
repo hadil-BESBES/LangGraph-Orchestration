@@ -1,6 +1,5 @@
 """LangGraph orchestration subpackage for job-match-agent."""
 
-from job_match_agent.graph.chat_agent import JobMatchChatAgent
 from job_match_agent.graph.multi_agent import (
     AGENT_SPECS_BY_ROLE,
     ALL_AGENT_SPECS,
@@ -23,7 +22,6 @@ __all__ = [
     "ALL_AGENT_SPECS",
     "EXECUTOR_AGENT_SPECS",
     "EvaluationCritic",
-    "JobMatchChatAgent",
     "JobMatchOrchestrator",
     "MultiAgentOrchestrator",
     "OrchestrationState",
