@@ -40,7 +40,7 @@ Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any 
 - **Hybrid Bilingual ATS CV Checker (`0–100%`):** Combines deterministic `pypdf` audits (extractability, length, contact signals, EN/FR ATS sections, formatting, and offer keyword `%`, works with `--no-llm`) with optional self-critiqued LLM coaching.
 - **Official MCP v2 Server (`job-search-agent`):** Exposes all 9 focused tools over `stdio` (with `stderr`-only logs) or `streamable-http` / `sse` via `uv run python mcp_server.py` or `uv run job-agent-mcp`.
 - **5 Free Zero-Key Live Job Boards + DuckDuckGo Intel:** Aggregates, cleans HTML, deduplicates, and Stage-1 pre-ranks offers (`3x` weight on `CDI`/`CDD`/contract match) from `Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, and `RemoteOK`, plus DuckDuckGo engineering stack detection.
-- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **91 offline `pytest` tests** in GitHub Actions CI, and `pre-commit` + `betterleaks` secret scanning.
+- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **89 offline `pytest` tests** in GitHub Actions CI, and `pre-commit` + `betterleaks` secret scanning.
 
 ---
 
@@ -138,7 +138,7 @@ Route: delegate | Agents: agent_cv, agent_discovery | Tools: check_cv_ats, searc
 - **Hybrid Deterministic + LLM Execution:** High-frequency, objective checks (`pypdf` text/section/contact extraction, `CDI`/`CDD` normalization, Stage-1 weighted keyword pre-ranking, and DuckDuckGo tech-signal detection) run deterministically at zero token cost, reserving LLM calls strictly for semantic evaluation and copywriting.
 - **Bounded Self-Critique Loops over One-Shot Generation:** Rather than trusting raw LLM outputs, 4 LangGraph subgraphs validate every payload against **Pydantic v2** contracts and deterministic critics, feeding exact validation errors back to the generator up to `--max-retries`.
 - **RGPD / Privacy-by-Design:** Running against local Ollama keeps candidate CVs 100% on-premise with zero external PII transmission; external job-board APIs and DuckDuckGo only ever receive search keywords or company names.
-- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **91 deterministic tests** to run in ~1.5s inside GitHub Actions CI with zero external API keys or network calls.
+- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **89 deterministic tests** to run in ~1.5s inside GitHub Actions CI with zero external API keys or network calls.
 
 ---
 
@@ -193,7 +193,7 @@ uv run job-agent match --profile my_profile.local.json --live --sources all --co
 
 ## Agent Tools (`@tool`) & Capabilities
 
-All **9 focused tools** are defined once in [tools.py](./src/job_match_agent/graph/tools.py) and shared across `MultiAgentOrchestrator` (via allowlisted `ScopedExecutorAgent`s), `JobMatchChatAgent` (`--single-agent`), and the `job-search-agent` MCP v2 server:
+All **9 focused tools** are defined once in [tools.py](./src/job_match_agent/graph/tools.py) and shared across `MultiAgentOrchestrator` (via allowlisted `ScopedExecutorAgent`s) and the `job-search-agent` MCP v2 server:
 
 | `@tool` / MCP Tool | Executor Agent | LLM? | What It Does |
 |---|---|---|---|
@@ -248,7 +248,7 @@ Add `job-search-agent` to `claude_desktop_config.json` or `.cursor/mcp.json`:
 
 | Command | Description |
 |---|---|
-| `uv run job-agent chat` | Starts an interactive multi-turn session (`MultiAgentOrchestrator` by default; pass `--single-agent` for legacy `ToolNode`). |
+| `uv run job-agent chat` | Starts an interactive multi-turn session powered by `MultiAgentOrchestrator`. |
 | `uv run job-agent agents` | Displays `scoping_agent` and the 4 executor agents with their scopes, actions, and strict tool allowlists. |
 | `uv run job-agent tools` | Lists all 9 registered LangGraph `@tool` capabilities and LLM usage. |
 | `uv run job-agent config` | Displays resolved `LLM_BASE_URL`, masked `LLM_API_KEY`, `LLM_MODEL`, and `temperature`. |
@@ -259,7 +259,7 @@ Add `job-search-agent` to `claude_desktop_config.json` or `.cursor/mcp.json`:
 | `uv run job-agent draft` | Drafts a tailored cover letter, recruiter email, and LinkedIn message (`--tone`, `--language`). |
 | `uv run job-agent improve-cv` | Analyzes skill gaps across target offers and generates CV bullet rewrites + weekly roadmap (`--weeks`). |
 | `uv run job-agent research` | Searches public company info via free DuckDuckGo search (`--summarize` for LLM brief). |
-| `uv run job-agent graph` | Developer utility: prints or exports (`--output`) Mermaid diagrams (`--subgraph`, `--chat`, or `--multi-agent`). |
+| `uv run job-agent graph` | Developer utility: prints or exports (`--output`) Mermaid diagrams (`--subgraph` or `--multi-agent`). |
 
 ### Common Workflows
 
@@ -327,9 +327,8 @@ LangGraph-Orchestration/
 │       ├── nodes.py                     # Dependency-injected LangGraph nodes & EvaluationCritic
 │       ├── workflow.py                  # JobMatchOrchestrator (Send fan-out + HITL + InMemorySaver)
 │       ├── tools.py                     # 9 explicit LangGraph @tool definitions & TOOL_CATALOG
-│       ├── chat_agent.py                # Legacy single-agent ToolNode chat (JobMatchChatAgent)
 │       └── multi_agent.py               # Scoping agent + 4 allowlisted executor agents orchestrator
-└── tests/                               # 91 offline unit, graph, multi-agent, routing, MCP, and repo tests
+└── tests/                               # 89 offline unit, graph, multi-agent, routing, MCP, and repo tests
 ```
 
 ---
@@ -361,7 +360,7 @@ Validated offline with mocked LLM/HTTP boundaries, strict Pydantic v2 validation
 
 | Check | Tool | Coverage / Standard |
 |---|---|---|
-| **Unit, Graph & Repo Tests** | `pytest` | **91 offline tests** covering models, clients, multi-agent scoping/executors, per-agent routing, LangGraph orchestration, HITL, retries, all 9 `@tool`s, MCP server, CLI, and repo compliance. |
+| **Unit, Graph & Repo Tests** | `pytest` | **89 offline tests** covering models, clients, multi-agent scoping/executors, per-agent routing, LangGraph orchestration, HITL, retries, all 9 `@tool`s, MCP server, CLI, and repo compliance. |
 | **Code Formatting** | `black` | 88-character formatting across `src/` and `tests/`. |
 | **Static & Docstring Linting** | `ruff` | `E`, `F`, `I`, `UP`, `B`, `D`, and `DOC` rules (Google-style `Args`/`Returns`/`Attributes`/`Raises`). |
 | **Secret Scanning** | `pre-commit` + `betterleaks` | Blocks API keys, private keys, and sensitive files before every commit. |
@@ -378,7 +377,7 @@ pre-commit run --all-files
 ## Troubleshooting
 
 - **Local Ollama connection refused:** Start Ollama with `ollama serve` and verify your model is pulled (`ollama pull gemma4:e4b`), or run `uv run job-agent config` to inspect `LLM_BASE_URL`.
-- **Small local model rejects tool calling in `chat`:** Both `ScopedExecutorAgent` (`MultiAgentOrchestrator`) and `JobMatchChatAgent` (`--single-agent`) fall back cleanly to CLI/MCP guidance when `bind_tools` is unsupported; switch to a tool-calling model or cloud BYOK for automatic tool execution.
+- **Small local model rejects tool calling in `chat`:** `ScopedExecutorAgent` (`MultiAgentOrchestrator`) falls back cleanly to CLI/MCP guidance when `bind_tools` is unsupported; switch to a tool-calling model or cloud BYOK for automatic tool execution.
 - **ATS check flags a scanned PDF (`High Risk`):** Export your CV as a selectable-text PDF (single-column, standard fonts) rather than a flattened image.
 - **External offer URL fails to parse (JS/login wall):** Copy the posting text into a `.txt` file and pass `--offer-file` or `--offer-text` instead of `--offer-url`.
 

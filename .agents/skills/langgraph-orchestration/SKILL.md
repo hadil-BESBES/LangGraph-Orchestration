@@ -42,7 +42,7 @@ Follow these conventions when building or extending workflows in
    - When `enable_hitl=True`, pause in `human_review_gate` via `interrupt(...)`
      and resume via `Command(resume=selected_ids)` on the same `thread_id`.
 
-## 4. Explicit `@tool` Layer & Conversational `ToolNode` Agent
+## 4. Explicit `@tool` Layer & Multi-Agent Orchestrator
 
 - Define explicit, self-describing `@tool` wrappers in `src/job_match_agent/graph/tools.py`
   (`TOOL_CATALOG` + `build_agent_tools(llm_client, settings, orchestrator)`), clearly
@@ -50,9 +50,10 @@ Follow these conventions when building or extending workflows in
   from LLM-backed and hybrid tools (`import_cv_profile`, `match_and_rank_jobs`,
   `compare_cv_to_offer`, `draft_application`, `analyze_skill_gaps`,
   `research_company`, `check_cv_ats`).
-- Expose multi-turn interactive conversation via `JobMatchChatAgent` in
-  `src/job_match_agent/graph/chat_agent.py` using `StateGraph(MessagesState)`,
-  `ToolNode`, `tools_condition`, `InMemorySaver`, and an Ollama-safe fallback when
+- Expose multi-turn interactive conversation via `MultiAgentOrchestrator` (and
+  allowlisted `ScopedExecutorAgent`s) in
+  `src/job_match_agent/graph/multi_agent.py` using `StateGraph`, `ToolNode`,
+  `tools_condition`, `InMemorySaver`, and an Ollama-safe fallback when
   `bind_tools` is unsupported.
 
 ## 5. Offline Testing & Visualization

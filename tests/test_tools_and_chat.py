@@ -1,19 +1,16 @@
-"""Unit tests for LangGraph @tool definitions, JobMatchChatAgent, and CLI chat."""
+"""Unit tests for LangGraph @tool definitions and CLI tools listing."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
 from job_match_agent.cv_parser import PdfTextExtractor
-from job_match_agent.graph import TOOL_CATALOG, JobMatchChatAgent, build_agent_tools
+from job_match_agent.graph import TOOL_CATALOG, build_agent_tools
 from job_match_agent.models import LLMSettings
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -141,127 +138,10 @@ def test_match_and_compare_tools_end_to_end() -> None:
     assert compared["result"]["job"]["company"] == "ToolLabs"
 
 
-def test_chat_agent_executes_tool_node_loop_and_keeps_memory() -> None:
-    """JobMatchChatAgent should invoke ToolNode and preserve multi-turn memory."""
-    recorded_histories: list[list[Any]] = []
-
-    def _fake_bound_invoke(messages: list[Any]) -> AIMessage:
-        recorded_histories.append(list(messages))
-        last_msg = messages[-1]
-        if isinstance(last_msg, HumanMessage) and "search" in str(last_msg.content):
-            return AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "search_job_offers",
-                        "args": {
-                            "live": False,
-                            "jobs_path": str(
-                                REPO_ROOT / "examples" / "sample_jobs.json"
-                            ),
-                            "limit": 1,
-                        },
-                        "id": "call_search_1",
-                        "type": "tool_call",
-                    }
-                ],
-            )
-        if getattr(last_msg, "type", "") == "tool":
-            return AIMessage(content="Found 1 local job offer for you.")
-        return AIMessage(
-            content=f"Conversation has {len(messages)} messages in this thread."
-        )
-
-    bound_runnable = MagicMock()
-    bound_runnable.invoke.side_effect = _fake_bound_invoke
-
-    fake_chat_model = MagicMock()
-    fake_chat_model.bind_tools.return_value = bound_runnable
-
-    agent = JobMatchChatAgent(
-        settings=LLMSettings(),
-        llm_client=_FakeToolLLM(),
-        chat_model=fake_chat_model,
-    )
-
-    turn1 = agent.chat("Please search local jobs.", thread_id="thread-1")
-    assert turn1.tool_calls_made == ["search_job_offers"]
-    assert "Found 1 local job offer" in turn1.reply
-    assert turn1.thread_id == "thread-1"
-
-    greeting = agent.build_greeting()
-    assert "Hello! How can I help you today? I can:" in greeting
-    for expected_line in (
-        "- List available job sources",
-        "- Search job offers from available sources",
-        "- Parse your CV PDF into a validated CandidateProfile",
-        "- Match and rank jobs",
-        "- Compare your CV to an offer",
-        "- Draft a tailored cover letter, recruiter email, and LinkedIn message",
-        (
-            "- Analyze skill gaps, suggest CV improvements, and build an "
-            "upskilling roadmap"
-        ),
-        "- Research a company (products, tech stack, and recent news)",
-        "- Check if your CV is ATS-compatible (score % and concrete fixes)",
-    ):
-        assert expected_line in greeting
-    assert "Show the workflow diagram" not in greeting
-    assert "Where do you want to start?" in greeting
-
-    turn2 = agent.chat("How many messages so far?", thread_id="thread-1")
-    assert turn2.tool_calls_made == []
-    assert len(recorded_histories[-1]) > len(recorded_histories[0])
-    assert "tools" in agent.render_mermaid()
-
-
-def test_chat_agent_falls_back_when_bind_tools_unsupported() -> None:
-    """JobMatchChatAgent should fall back cleanly when bind_tools is rejected."""
-    fake_chat_model = MagicMock()
-    fake_chat_model.bind_tools.side_effect = ValueError(
-        "Tool calling is not supported by this model."
-    )
-    fake_chat_model.invoke.return_value = AIMessage(
-        content="Use job-agent match to rank offers."
-    )
-
-    agent = JobMatchChatAgent(
-        settings=LLMSettings(),
-        llm_client=_FakeToolLLM(),
-        chat_model=fake_chat_model,
-    )
-    turn = agent.chat("What can you do?", thread_id="fallback-thread")
-    assert turn.tool_calls_made == []
-    assert "job-agent match" in turn.reply
-    fake_chat_model.invoke.assert_called_once()
-
-
-def test_cli_tools_graph_chat_and_interactive_chat(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """CLI should support tools, graph --chat, and multi-turn chat commands."""
-    bound_runnable = MagicMock()
-    bound_runnable.invoke.return_value = AIMessage(content="Hello from chat agent!")
-    fake_chat_model = MagicMock()
-    fake_chat_model.bind_tools.return_value = bound_runnable
-
+def test_cli_tools_lists_registered_tools() -> None:
+    """CLI tools command should display registered LangGraph @tool entries."""
     console = Console(record=True)
-    cli = JobAgentCLI(
-        llm_client=_FakeToolLLM(),
-        console=console,
-        chat_model=fake_chat_model,
-    )
+    cli = JobAgentCLI(llm_client=_FakeToolLLM(), console=console)
 
     assert cli.run(["tools"]) == 0
     assert "match_and_rank_jobs" in console.export_text()
-
-    assert cli.run(["graph", "--chat"]) == 0
-    assert "tools" in console.export_text()
-
-    inputs = iter(["Hi agent", "exit"])
-    monkeypatch.setattr(cli, "_read_chat_input", lambda: next(inputs))
-    assert cli.run(["chat", "--single-agent", "--thread-id", "cli-chat-1"]) == 0
-    rendered = console.export_text()
-    assert "Hello! How can I help you today? I can:" in rendered
-    assert "Where do you want to start?" in rendered
-    assert "Hello from chat agent!" in rendered

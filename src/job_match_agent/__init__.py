@@ -14,7 +14,6 @@ from job_match_agent.company_researcher import (
 from job_match_agent.cv_parser import CVProfileParser, PdfTextExtractor
 from job_match_agent.graph import (
     ALL_AGENT_SPECS,
-    JobMatchChatAgent,
     JobMatchOrchestrator,
     MultiAgentOrchestrator,
     ScopedExecutorAgent,
@@ -47,7 +46,6 @@ from job_match_agent.models import (
     ATSCompatibilityReport,
     ATSRecommendation,
     CandidateProfile,
-    ChatTurnResult,
     CompanyResearchBrief,
     CompanySearchResult,
     CompanySummaryPayload,
@@ -89,7 +87,6 @@ __all__ = [
     "CVDocumentReader",
     "CVProfileParser",
     "CandidateProfile",
-    "ChatTurnResult",
     "CompanyResearchBrief",
     "CompanyResearcher",
     "CompanySearchResult",
@@ -102,7 +99,6 @@ __all__ = [
     "HimalayasJobSource",
     "JobAgent",
     "JobMatchAgent",
-    "JobMatchChatAgent",
     "JobMatchOrchestrator",
     "JobMatchResult",
     "JobOffer",
