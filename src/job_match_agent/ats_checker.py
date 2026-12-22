@@ -6,9 +6,8 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING
 
-from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 from pypdf import PdfReader
 
@@ -22,6 +21,9 @@ from job_match_agent.models import (
     CritiqueVerdict,
     JobOffer,
 )
+
+if TYPE_CHECKING:
+    from job_match_agent.graph.critique_loop import CritiqueLoopRunner
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?:\+?\d[\d\s().-]{7,}\d)")
@@ -257,30 +259,6 @@ _PLACEHOLDER_TOKENS: tuple[str, ...] = (
     "todo",
     "insert here",
 )
-
-
-class ATSCoachingState(TypedDict):
-    """State schema for the LangGraph ATS coaching and self-critique subgraph.
-
-    Attributes:
-        base_report (ATSCompatibilityReport): Deterministic ATS audit baseline.
-        target_offer (JobOffer | None): Optional target job offer for tailoring.
-        max_retries (int): Maximum LLM coaching attempts allowed.
-        attempt (int): Current 1-based coaching attempt counter.
-        critique_feedback (str): Revision guidance from the previous attempt.
-        last_error (str): Last error message when JSON/schema validation failed.
-        payload (ATSCoachingPayload | None): Latest generated coaching payload.
-        verdict (CritiqueVerdict | None): Latest quality critique verdict.
-    """
-
-    base_report: ATSCompatibilityReport
-    target_offer: JobOffer | None
-    max_retries: int
-    attempt: int
-    critique_feedback: str
-    last_error: str
-    payload: ATSCoachingPayload | None
-    verdict: CritiqueVerdict | None
 
 
 class CVDocumentReader:
@@ -892,7 +870,7 @@ class ATSCompatibilityChecker:
         self._auditor = auditor or DeterministicATSAuditor()
         self._llm_client = llm_client
         self._critic = critic or ATSCoachingCritic()
-        self._graph = self._compile_graph()
+        self._runner = self._build_runner()
 
     def build_prompts(
         self,
@@ -929,128 +907,52 @@ class ATSCompatibilityChecker:
         )
         return system_prompt, user_prompt
 
-    def _compile_graph(self) -> Any:
-        """Compile the ``generate_coaching -> critique_coaching`` LangGraph subgraph.
+    def _build_runner(
+        self,
+    ) -> CritiqueLoopRunner[
+        tuple[ATSCompatibilityReport, JobOffer | None],
+        ATSCoachingPayload,
+    ]:
+        """Build the shared LangGraph runner for ATS coaching retries.
 
         Returns:
-            Compiled LangGraph ``StateGraph`` handling self-critique retries.
+            Compiled ``CritiqueLoopRunner`` executing coaching and critique.
         """
+        from job_match_agent.graph.critique_loop import (
+            CritiqueLoopRunner,
+            append_revision_feedback,
+        )
 
-        def generate_coaching(state: ATSCoachingState) -> dict[str, object]:
-            """Generate ATS improvement coaching and capture schema errors for retry.
-
-            Args:
-                state: Current ``ATSCoachingState`` for one coaching run.
-
-            Returns:
-                Partial state update with ``attempt``, ``payload``, and errors.
-
-            Raises:
-                LLMClientError: If no LLM client is set or all retries fail.
-            """
+        def generate_coaching(
+            context: tuple[ATSCompatibilityReport, JobOffer | None],
+            feedback: str,
+            attempt: int,
+        ) -> ATSCoachingPayload:
             if self._llm_client is None:
                 raise LLMClientError("LLM client is required for ATS coaching.")
-
-            attempt = state.get("attempt", 0) + 1
-            max_retries = max(1, state.get("max_retries", 2))
-            system_prompt, user_prompt = self.build_prompts(
-                state["base_report"],
-                state["target_offer"],
+            base_report, target_offer = context
+            system_prompt, user_prompt = self.build_prompts(base_report, target_offer)
+            user_prompt = append_revision_feedback(user_prompt, feedback, attempt)
+            return _generate_coaching_payload(
+                self._llm_client,
+                system_prompt,
+                user_prompt,
             )
-            feedback = state.get("critique_feedback", "").strip()
-            if feedback:
-                user_prompt = (
-                    f"{user_prompt}\n\n"
-                    f"Revision feedback from previous attempt ({attempt - 1}):\n"
-                    f"{feedback}\n"
-                    "Fix every issue above and return strictly valid JSON."
-                )
 
-            try:
-                payload = _generate_coaching_payload(
-                    self._llm_client,
-                    system_prompt,
-                    user_prompt,
-                )
-            except LLMClientError as exc:
-                if attempt >= max_retries:
-                    raise
-                return {
-                    "attempt": attempt,
-                    "payload": None,
-                    "last_error": str(exc),
-                    "critique_feedback": (
-                        f"Previous attempt failed JSON/schema validation: {exc}. "
-                        "Return strictly valid JSON with all required keys."
-                    ),
-                }
+        def critique_coaching(
+            context: tuple[ATSCompatibilityReport, JobOffer | None],
+            payload: ATSCoachingPayload,
+        ) -> CritiqueVerdict:
+            del context
+            return self._critic.evaluate(payload)
 
-            return {
-                "attempt": attempt,
-                "payload": payload,
-                "last_error": "",
-            }
-
-        def critique_coaching(state: ATSCoachingState) -> dict[str, object]:
-            """Validate generated ATS recommendations via ``ATSCoachingCritic``.
-
-            Args:
-                state: Current ``ATSCoachingState`` after ``generate_coaching``.
-
-            Returns:
-                Partial state update with ``verdict`` and ``critique_feedback``.
-            """
-            payload = state.get("payload")
-            if payload is None:
-                error_msg = state.get("last_error") or "ATS coaching failed."
-                verdict = CritiqueVerdict(
-                    passed=False,
-                    issues=[error_msg],
-                    feedback=state.get("critique_feedback", error_msg),
-                )
-                return {
-                    "verdict": verdict,
-                    "critique_feedback": verdict.feedback,
-                }
-
-            verdict = self._critic.evaluate(payload)
-            return {
-                "verdict": verdict,
-                "critique_feedback": verdict.feedback,
-            }
-
-        def route_after_critique(state: ATSCoachingState) -> str:
-            """Route to retry or finish based on verdict and retry budget.
-
-            Args:
-                state: Current ``ATSCoachingState`` after ``critique_coaching``.
-
-            Returns:
-                ``"retry"`` when critique failed with remaining retries, else
-                ``"done"``.
-            """
-            verdict = state.get("verdict")
-            attempt = state.get("attempt", 1)
-            max_retries = max(1, state.get("max_retries", 2))
-            if verdict is not None and not verdict.passed and attempt < max_retries:
-                return "retry"
-            return "done"
-
-        builder = StateGraph(ATSCoachingState)
-        builder.add_node("generate_coaching", generate_coaching)
-        builder.add_node("critique_coaching", critique_coaching)
-
-        builder.add_edge(START, "generate_coaching")
-        builder.add_edge("generate_coaching", "critique_coaching")
-        builder.add_conditional_edges(
-            "critique_coaching",
-            route_after_critique,
-            {
-                "retry": "generate_coaching",
-                "done": END,
-            },
+        return CritiqueLoopRunner(
+            generate_node="generate_coaching",
+            critique_node="critique_coaching",
+            generate_fn=generate_coaching,
+            critique_fn=critique_coaching,
+            failure_label="ATS coaching",
         )
-        return builder.compile()
 
     def check_cv(
         self,
@@ -1074,23 +976,15 @@ class ATSCompatibilityChecker:
         if not use_llm or self._llm_client is None or base_report.word_count < 30:
             return base_report
 
-        final_state = self._graph.invoke(
-            {
-                "base_report": base_report,
-                "target_offer": target_offer,
-                "max_retries": max(1, max_retries),
-                "attempt": 0,
-                "critique_feedback": "",
-                "last_error": "",
-                "payload": None,
-                "verdict": None,
-            }
+        outcome = self._runner.run(
+            (base_report, target_offer),
+            max_retries=max_retries,
         )
-        payload: ATSCoachingPayload | None = final_state.get("payload")
+        payload = outcome.result
         if payload is None:
             return base_report
 
-        verdict: CritiqueVerdict | None = final_state.get("verdict")
+        verdict = outcome.verdict
         merged_recs = list(payload.recommendations)
         seen_issues = {rec.issue.strip().lower() for rec in merged_recs}
         for det_rec in base_report.recommendations:
@@ -1103,7 +997,7 @@ class ATSCompatibilityChecker:
                 "recommendations": merged_recs,
                 "used_llm_coaching": True,
                 "critique_notes": verdict.feedback if verdict else "",
-                "analysis_attempts": final_state.get("attempt", 1),
+                "analysis_attempts": outcome.attempts,
             }
         )
 
@@ -1113,4 +1007,4 @@ class ATSCompatibilityChecker:
         Returns:
             Mermaid flowchart definition string.
         """
-        return str(self._graph.get_graph().draw_mermaid())
+        return self._runner.render_mermaid()

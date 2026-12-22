@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Send
 
 from job_match_agent.cv_parser import CVProfileParser
+from job_match_agent.graph.critique_loop import build_critique_graph
 from job_match_agent.graph.nodes import (
     EvaluationCritic,
     OrchestrationNodes,
@@ -42,37 +43,13 @@ def build_evaluation_worker_graph(
         critic=active_critic,
     )
 
-    def route_after_critique(state: WorkerEvaluationState) -> str:
-        """Route to retry or finish based on the critique verdict and retry budget.
-
-        Args:
-            state: Current worker subgraph state after ``critique_evaluation``.
-
-        Returns:
-            ``"retry"`` when critique failed with remaining retries, else ``"done"``.
-        """
-        verdict = state.get("verdict")
-        attempt = state.get("attempt", 1)
-        max_retries = max(1, state.get("max_retries", 2))
-        if verdict is not None and not verdict.passed and attempt < max_retries:
-            return "retry"
-        return "done"
-
-    builder = StateGraph(WorkerEvaluationState)
-    builder.add_node("evaluate_offer", evaluate_offer)
-    builder.add_node("critique_evaluation", critique_evaluation)
-
-    builder.add_edge(START, "evaluate_offer")
-    builder.add_edge("evaluate_offer", "critique_evaluation")
-    builder.add_conditional_edges(
-        "critique_evaluation",
-        route_after_critique,
-        {
-            "retry": "evaluate_offer",
-            "done": END,
-        },
+    return build_critique_graph(
+        WorkerEvaluationState,
+        generate_node="evaluate_offer",
+        critique_node="critique_evaluation",
+        generate_fn=evaluate_offer,
+        critique_fn=critique_evaluation,
     )
-    return builder.compile()
 
 
 class JobMatchOrchestrator:
