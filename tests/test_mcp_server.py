@@ -113,8 +113,8 @@ class _FakeMCPToolLLM:
         )
 
 
-def test_create_mcp_server_registers_all_nine_tools() -> None:
-    """create_mcp_server should advertise job-search-agent and all 9 tools."""
+def test_create_mcp_server_registers_all_eleven_tools() -> None:
+    """create_mcp_server should advertise job-search-agent and all 11 tools."""
     server = create_mcp_server(
         llm_client=_FakeMCPToolLLM(),
         settings=LLMSettings(api_key="sk-secret1234"),
@@ -123,7 +123,7 @@ def test_create_mcp_server_registers_all_nine_tools() -> None:
 
     registered = asyncio.run(server.list_tools())
     assert [tool.name for tool in registered] == [d.name for d in TOOL_CATALOG]
-    assert len(registered) == 9
+    assert len(registered) == 11
 
     schemas_by_name = {tool.name: tool.input_schema for tool in registered}
     for tool in registered:
@@ -135,6 +135,12 @@ def test_create_mcp_server_registers_all_nine_tools() -> None:
     )
     assert {"pdf_path", "output_path"}.issubset(
         schemas_by_name["import_cv_profile"]["properties"]
+    )
+    assert {"profile_path"}.issubset(
+        schemas_by_name["get_candidate_profile"]["properties"]
+    )
+    assert {"profile_path", "target_roles", "mobility", "contract_types"}.issubset(
+        schemas_by_name["update_candidate_profile"]["properties"]
     )
     assert {"profile_path", "jobs_path", "min_score"}.issubset(
         schemas_by_name["match_and_rank_jobs"]["properties"]
@@ -170,7 +176,7 @@ def test_mcp_zero_llm_tools_execute_without_llm_calls(tmp_path: Path) -> None:
     assert sources_data is not None
     assert "arbeitnow" in sources_data["sources"]
     assert sources_data["llm_config"]["api_key"] == "sk-***"
-    assert len(sources_data["tools"]) == 9
+    assert len(sources_data["tools"]) == 11
 
     search_res = asyncio.run(
         server.call_tool(

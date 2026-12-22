@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -19,8 +20,8 @@ _CONTRACT_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _CONTRACT_TOKEN_RE = re.compile(
-    r"\b(CDI|CDD|Stage|Alternance|Freelance|Full[- ]time|Part[- ]time|"
-    r"Internship|Apprenticeship)\b",
+    r"\b(CDI|CDD|Stage|Alternance|Apprentissage|Freelance|Full[- ]time|"
+    r"Part[- ]time|Internship|Apprenticeship|PhD|Th[èe]se|Doctorat)\b",
     re.IGNORECASE,
 )
 _CDI_CDD_RE = re.compile(r"\b(CDI|CDD)\b", re.IGNORECASE)
@@ -30,6 +31,7 @@ _CANONICAL_CONTRACTS = {
     "cdd": "CDD",
     "stage": "Stage",
     "alternance": "Alternance",
+    "apprentissage": "Apprenticeship",
     "freelance": "Freelance",
     "full-time": "Full-time",
     "full time": "Full-time",
@@ -37,11 +39,72 @@ _CANONICAL_CONTRACTS = {
     "part time": "Part-time",
     "internship": "Internship",
     "apprenticeship": "Apprenticeship",
+    "phd": "PhD",
+    "thèse": "PhD",
+    "these": "PhD",
+    "doctorat": "PhD",
 }
+
+_CANONICAL_WORK_MODES = {
+    "remote": "Remote",
+    "full remote": "Remote",
+    "télétravail": "Remote",
+    "teletravail": "Remote",
+    "hybrid": "Hybrid",
+    "hybride": "Hybrid",
+    "on-site": "On-site",
+    "onsite": "On-site",
+    "on site": "On-site",
+    "présentiel": "On-site",
+    "presentiel": "On-site",
+    "sur site": "On-site",
+}
+
+_WORK_MODE_TOKEN_RE = re.compile(
+    r"\b(t[ée]l[ée]travail|full[- ]remote|remote|hybride|hybrid|"
+    r"pr[ée]sentiel|sur[- ]site|on[- ]site|onsite)\b",
+    re.IGNORECASE,
+)
+
+_FRENCH_CV_MARKER_RE = re.compile(
+    r"\b(exp[ée]riences?|formation|comp[ée]tences?|recherche|t[ée]l[ée]travail|"
+    r"mobilit[ée]|alternance|apprentissage|th[èe]se|doctorat|fran[çc]ais|"
+    r"aujourd['’]hui|en\s+cours|langues?)\b",
+    re.IGNORECASE,
+)
+
+_EXPERIENCE_HEADER_RE = re.compile(
+    r"\b(professional\s+experience|work\s+experience|work\s+history|"
+    r"exp[ée]riences?\s+professionnelles?|parcours\s+professionnel|"
+    r"exp[ée]riences?)\b",
+    re.IGNORECASE,
+)
+
+_NON_EXPERIENCE_HEADER_RE = re.compile(
+    r"\b(education|formation|dipl[ôo]mes?|academic\s+background|"
+    r"skills|comp[ée]tences?|languages|langues?|projects|projets?|"
+    r"certifications?|interests|centres?\s+d['’]int[ée]r[êe]t|hobbies|loisirs)\b",
+    re.IGNORECASE,
+)
+
+_PRESENT_TOKEN_RE = (
+    r"(?:present|pr[ée]sent|aujourd['’]hui|actuel(?:le)?|en\s+cours|now)"
+)
+_DATE_RANGE_RE = re.compile(
+    rf"(?P<sm>(?:0?[1-9]|1[0-2]))?[/\-]?(?P<sy>(?:19|20)\d{{2}})\s*"
+    rf"(?:[–—\-]|to|au|à)\s*"
+    rf"(?:(?P<present>{_PRESENT_TOKEN_RE})|"
+    rf"(?P<em>(?:0?[1-9]|1[0-2]))?[/\-]?(?P<ey>(?:19|20)\d{{2}}))",
+    re.IGNORECASE,
+)
+_SINCE_YEAR_RE = re.compile(
+    r"\b(?:depuis|since)\s+(?:(?P<sm>0?[1-9]|1[0-2])[/\-])?(?P<sy>(?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
 
 
 def _canonicalize_contract(raw_value: str) -> str:
-    """Normalize known contract names such as CDI and CDD.
+    """Normalize known contract names such as CDI, CDD, and PhD.
 
     Args:
         raw_value: Raw contract string extracted from text or LLM output.
@@ -51,6 +114,169 @@ def _canonicalize_contract(raw_value: str) -> str:
     """
     cleaned = raw_value.strip()
     return _CANONICAL_CONTRACTS.get(cleaned.lower(), cleaned)
+
+
+def normalize_contract_types(items: list[str]) -> list[str]:
+    """Normalize and deduplicate contract/track labels.
+
+    Args:
+        items: Raw contract or academic-track labels.
+
+    Returns:
+        Ordered, case-insensitively deduplicated canonical contract labels.
+    """
+    normalized = [_canonicalize_contract(item) for item in items if item.strip()]
+    return _merge_unique([], normalized)
+
+
+def normalize_work_modes(items: list[str]) -> list[str]:
+    """Normalize bilingual work-mode labels to Remote, Hybrid, or On-site.
+
+    Args:
+        items: Raw work-mode strings in English or French.
+
+    Returns:
+        Ordered, case-insensitively deduplicated canonical work-mode labels.
+    """
+    normalized: list[str] = []
+    for item in items:
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        normalized.append(_CANONICAL_WORK_MODES.get(cleaned.lower(), cleaned))
+    return _merge_unique([], normalized)
+
+
+def _detect_french_cv(cv_text: str) -> bool:
+    """Return True when extracted CV text contains strong French markers.
+
+    Args:
+        cv_text: Plain text extracted from the candidate CV.
+
+    Returns:
+        ``True`` if French resume vocabulary is detected, else ``False``.
+    """
+    matches = _FRENCH_CV_MARKER_RE.findall(cv_text)
+    return len({match.lower() for match in matches}) >= 2
+
+
+def _extract_experience_segment(cv_text: str) -> str:
+    """Slice only the Experience section from flattened PDF CV text.
+
+    Args:
+        cv_text: Whitespace-normalized single-line CV text.
+
+    Returns:
+        Substring spanning the Experience section, or ``""`` when no header is
+        found so Education dates are never miscounted.
+    """
+    start_match = _EXPERIENCE_HEADER_RE.search(cv_text)
+    if start_match is None:
+        return ""
+    remainder = cv_text[start_match.end() :]
+    end_match = _NON_EXPERIENCE_HEADER_RE.search(remainder)
+    return remainder[: end_match.start()] if end_match is not None else remainder
+
+
+def _estimate_years_from_dates(cv_text: str, today: date | None = None) -> int:
+    """Estimate total years of experience from date ranges in the Experience section.
+
+    Args:
+        cv_text: Plain text extracted from the candidate CV.
+        today: Optional reference date for open-ended ranges (defaults to today).
+
+    Returns:
+        Rounded integer years of experience clamped to ``[0, 60]``, or ``0`` if
+        no Experience section or date ranges are detected.
+    """
+    segment = _extract_experience_segment(cv_text)
+    if not segment:
+        return 0
+
+    ref = today or date.today()
+    ref_month = ref.year * 12 + ref.month
+    intervals: list[tuple[int, int]] = []
+
+    for match in _DATE_RANGE_RE.finditer(segment):
+        start_year = int(match.group("sy"))
+        start_month = int(match.group("sm")) if match.group("sm") else 1
+        start_abs = start_year * 12 + start_month
+
+        if match.group("present"):
+            end_abs = ref_month
+        else:
+            end_year = int(match.group("ey"))
+            end_month = int(match.group("em")) if match.group("em") else 12
+            end_abs = end_year * 12 + end_month
+
+        if start_abs <= end_abs <= ref_month + 12:
+            intervals.append((start_abs, min(end_abs, ref_month)))
+
+    for match in _SINCE_YEAR_RE.finditer(segment):
+        start_year = int(match.group("sy"))
+        start_month = int(match.group("sm")) if match.group("sm") else 1
+        start_abs = start_year * 12 + start_month
+        if start_abs <= ref_month:
+            intervals.append((start_abs, ref_month))
+
+    if not intervals:
+        return 0
+
+    intervals.sort()
+    merged: list[tuple[int, int]] = [intervals[0]]
+    for start_abs, end_abs in intervals[1:]:
+        prev_start, prev_end = merged[-1]
+        if start_abs <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end_abs))
+        else:
+            merged.append((start_abs, end_abs))
+
+    total_months = sum(max(1, end_abs - start_abs) for start_abs, end_abs in merged)
+    return max(0, min(60, round(total_months / 12)))
+
+
+def format_profile_highlights(
+    profile: CandidateProfile,
+    saved_to: str | None = None,
+) -> str:
+    """Format a concise human-readable CandidateProfile highlights block.
+
+    Args:
+        profile: Validated ``CandidateProfile`` to summarize.
+        saved_to: Optional filesystem path where the profile JSON is persisted.
+
+    Returns:
+        Multi-line bullet summary of key candidate profile highlights.
+    """
+    roles = profile.target_roles or [profile.title]
+    top_skills = profile.skills[:8]
+    skills_text = ", ".join(top_skills)
+    extra_skills = len(profile.skills) - len(top_skills)
+    if extra_skills > 0:
+        skills_text = f"{skills_text} (+{extra_skills} more)"
+
+    lines = [
+        "CandidateProfile Highlights:",
+        f"- Full Name: {profile.name}",
+        f"- Target Roles: {', '.join(roles)}",
+        (
+            "- Looking For (Contracts / Track): "
+            f"{', '.join(profile.contract_types) or 'Not specified'}"
+        ),
+        f"- Seniority Level: {profile.experience_level}",
+        f"- Years of Experience: {profile.years_experience}",
+        (
+            "- Target Locations: "
+            f"{', '.join(profile.preferred_locations) or 'Not specified'}"
+        ),
+        f"- Mobility: {profile.mobility or 'Not specified'}",
+        f"- Work Modes: {', '.join(profile.work_modes) or 'Not specified'}",
+        f"- Top Skills: {skills_text}",
+        f"- Languages: {', '.join(profile.languages) or 'Not specified'}",
+    ]
+    if saved_to:
+        lines.append(f"- Saved Profile: {saved_to}")
+    return "\n".join(lines)
 
 
 def _merge_unique(existing: list[str], additions: list[str]) -> list[str]:
@@ -127,29 +353,61 @@ class CVProfileParser:
         Returns:
             A ``(system_prompt, user_prompt)`` tuple for the LLM client.
         """
+        today_str = date.today().strftime("%Y-%m")
         system_prompt = (
-            "You are an expert technical recruiter and resume parser. "
-            "Extract the candidate's information from the CV text and respond ONLY "
-            "with a valid JSON object matching these exact keys: "
+            "You are an expert bilingual (English/French) technical recruiter "
+            f"and resume parser. Today's date is {today_str}.\n\n"
+            "Language & translation rules:\n"
+            "- The CV may be written in English, French, or both.\n"
+            '- Translate and normalize "title", "target_roles", '
+            '"experience_level", "skills", "domains", "work_modes", and '
+            '"summary" into clear canonical English so international job-board '
+            "matching works accurately.\n"
+            "- Do NOT translate proper place names (for example, keep Paris, "
+            'Lyon, Île-de-France) in "preferred_locations" or "mobility".\n'
+            '- If the CV is in French, ensure "French" is included in '
+            '"languages".\n'
+            '- Normalize "work_modes" to "Remote", "Hybrid", or "On-site" '
+            '(e.g. "Télétravail" -> "Remote", "Hybride" -> "Hybrid", '
+            '"Présentiel" -> "On-site").\n'
+            '- Keep recognized contract/track tokens normalized: "CDI", "CDD", '
+            '"Stage", "Alternance", "Internship", "Apprenticeship", "PhD", '
+            '"Freelance", "Full-time", "Part-time" '
+            '(e.g. "Thèse"/"Doctorat" -> "PhD", '
+            '"Apprentissage" -> "Apprenticeship").\n\n'
+            "Years of experience rule:\n"
+            "- If total years of experience is explicitly stated in the CV, "
+            "extract that integer.\n"
+            "- Otherwise, calculate it by summing non-overlapping professional "
+            "experience date ranges (count full-time, freelance, and alternance "
+            "roles; count internships only if no other professional roles exist), "
+            f'using {today_str} for "Present"/"Aujourd\'hui"/"Actuel"/'
+            '"En cours", excluding education/school dates, and rounding to the '
+            "nearest integer (0-60).\n\n"
+            "Respond ONLY with a valid JSON object matching these exact keys: "
             '"name" (non-empty string), '
-            '"title" (string, current or target job title), '
-            '"experience_level" (string: e.g. "Intern", "Junior", "Mid-Level", '
-            '"Senior", or "Lead"), '
+            '"title" (string, primary job title in English), '
+            '"target_roles" (list of 1-5 target/researched job titles in '
+            'English, e.g. ["AI Engineer", "Backend Developer"]), '
+            '"experience_level" (one of "Intern", "Junior", "Mid-Level", '
+            '"Senior", "Lead"), '
             '"years_experience" (integer 0-60), '
-            '"skills" (non-empty list of strings), '
+            '"skills" (non-empty list of strings in English), '
             '"interests" (list of strings), '
-            '"keywords" (list of job-search keywords derived from the CV; MUST also '
-            'include any sought contract types like "CDI" or "CDD"), '
-            '"domains" (list of target sectors/domains), '
-            '"contract_types" (list of sought contract types carefully extracted from '
-            'the CV header, title, or objective—especially "CDI", "CDD", "Stage", '
-            '"Alternance", "Freelance", "Full-time", "Internship", normalized to '
-            'uppercase "CDI"/"CDD" when present, or [] if not stated), '
-            '"preferred_locations" (list of strings, or [] if not stated), '
-            '"work_modes" (list of strings such as "Remote", "Hybrid", "On-site", '
-            "or [] if not stated), "
-            '"languages" (list of strings, default ["English"] if not stated), and '
-            '"summary" (1-2 concise sentences summarizing the candidate).'
+            '"keywords" (list of job-search keywords including target roles and '
+            'sought contract types like "CDI" or "CDD"), '
+            '"domains" (list of target sectors/domains in English), '
+            '"contract_types" (list of sought contract/track types, or [] if '
+            "not stated), "
+            '"preferred_locations" (list of target cities/regions/countries or '
+            '"Remote", preserving proper place names, or [] if not stated), '
+            '"mobility" (short geographic mobility note, e.g. '
+            '"Paris / Île-de-France", "National (France)", "EU relocation", '
+            'or "" if not stated), '
+            '"work_modes" (list of "Remote", "Hybrid", "On-site", or [] if not '
+            "stated), "
+            '"languages" (list of spoken/working languages), and '
+            '"summary" (1-2 concise sentences in English).'
         )
         user_prompt = (
             "Extract a structured CandidateProfile JSON object from this CV:\n\n"
@@ -171,9 +429,7 @@ class CVProfileParser:
             Updated ``CandidateProfile`` with normalized contract types and
             keywords.
         """
-        normalized_llm_contracts = [
-            _canonicalize_contract(item) for item in profile.contract_types
-        ]
+        normalized_llm_contracts = normalize_contract_types(profile.contract_types)
 
         detected: list[str] = []
         for phrase in _CONTRACT_CONTEXT_RE.findall(cv_text):
@@ -190,10 +446,36 @@ class CVProfileParser:
             ]
             merged_contracts = _merge_unique(merged_contracts, fallback_cdi_cdd)
 
-        merged_keywords = _merge_unique(profile.keywords, merged_contracts)
+        normalized_modes = normalize_work_modes(profile.work_modes)
+        if not normalized_modes:
+            detected_modes = [
+                token for token in _WORK_MODE_TOKEN_RE.findall(cv_text[:1200])
+            ]
+            normalized_modes = normalize_work_modes(detected_modes)
+
+        target_roles = _merge_unique(profile.target_roles, []) or [profile.title]
+
+        languages = list(profile.languages)
+        if _detect_french_cv(cv_text):
+            languages = _merge_unique(languages, ["French"])
+
+        years_experience = profile.years_experience
+        if years_experience == 0:
+            estimated_years = _estimate_years_from_dates(cv_text)
+            if estimated_years > 0:
+                years_experience = estimated_years
+
+        merged_keywords = _merge_unique(
+            profile.keywords,
+            merged_contracts + target_roles,
+        )
         return profile.model_copy(
             update={
+                "target_roles": target_roles,
                 "contract_types": merged_contracts,
+                "work_modes": normalized_modes,
+                "languages": languages,
+                "years_experience": years_experience,
                 "keywords": merged_keywords,
             }
         )

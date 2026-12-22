@@ -313,3 +313,32 @@ def test_multi_source_aggregator_deduplicates_ranks_and_handles_errors() -> None
 
     with pytest.raises(ValueError, match="Unknown job source"):
         MultiSourceJobAggregator.from_names(["arbeitnow", "unknown-board"])
+
+
+def test_profile_relevance_score_uses_target_roles() -> None:
+    """Stage-1 recall scoring should reward matches against profile.target_roles."""
+    from job_match_agent.job_source import _profile_relevance_score
+    from job_match_agent.models import JobOffer
+
+    profile = CandidateProfile(
+        name="Hadil",
+        title="Engineer",
+        target_roles=["AI Engineer", "Backend Developer"],
+        years_experience=2,
+        skills=["Python"],
+    )
+    matching_offer = JobOffer(
+        id="role-hit",
+        title="Backend Developer",
+        company="Acme",
+        description="Build APIs.",
+    )
+    unrelated_offer = JobOffer(
+        id="role-miss",
+        title="Sales Representative",
+        company="Acme",
+        description="Outbound sales.",
+    )
+    assert _profile_relevance_score(matching_offer, profile) > _profile_relevance_score(
+        unrelated_offer, profile
+    )

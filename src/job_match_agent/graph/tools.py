@@ -12,12 +12,18 @@ from langchain_core.tools import BaseTool, tool
 from job_match_agent.application_drafter import ApplicationDrafter
 from job_match_agent.ats_checker import ATSCompatibilityChecker
 from job_match_agent.company_researcher import CompanyResearcher
-from job_match_agent.cv_parser import CVProfileParser
+from job_match_agent.cv_parser import (
+    CVProfileParser,
+    format_profile_highlights,
+    normalize_contract_types,
+    normalize_work_modes,
+)
 from job_match_agent.graph.workflow import JobMatchOrchestrator
 from job_match_agent.job_source import (
     JsonJobSource,
     MultiSourceJobAggregator,
     ProfileLoader,
+    _profile_relevance_score,
 )
 from job_match_agent.llm_client import SupportsJsonCompletion
 from job_match_agent.models import (
@@ -25,6 +31,7 @@ from job_match_agent.models import (
     AgentRole,
     ApplicationDraftResult,
     ATSCompatibilityReport,
+    CandidateProfile,
     CompanyResearchBrief,
     LLMSettings,
     SkillGapReport,
@@ -54,9 +61,27 @@ TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
         name="import_cv_profile",
         description=(
             "Parses a candidate CV PDF into a validated CandidateProfile JSON "
-            "with deterministic CDI/CDD contract extraction."
+            "with bilingual normalization and deterministic contract/experience "
+            "enrichment."
         ),
         uses_llm=True,
+    ),
+    ToolDescriptor(
+        name="get_candidate_profile",
+        description=(
+            "Reads a saved CandidateProfile JSON and returns the full profile "
+            "plus formatted highlights (no LLM call)."
+        ),
+        uses_llm=False,
+    ),
+    ToolDescriptor(
+        name="update_candidate_profile",
+        description=(
+            "Updates specific fields of a saved CandidateProfile JSON (roles, "
+            "contracts, seniority, experience, locations, mobility, work modes, "
+            "skills), re-validates via Pydantic v2, and saves it (no LLM call)."
+        ),
+        uses_llm=False,
     ),
     ToolDescriptor(
         name="match_and_rank_jobs",
@@ -111,6 +136,18 @@ TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
 )
 
 
+_PLACEHOLDER_OUTPUT_PATHS = frozenset(
+    {
+        "suggested profile path",
+        "active profile json",
+        "active cv pdf",
+        "active fetched offers json",
+        "none",
+        "null",
+    }
+)
+
+
 def _split_csv_arg(raw_value: str | None) -> list[str]:
     """Split a comma-separated string argument into stripped non-empty tokens.
 
@@ -123,6 +160,30 @@ def _split_csv_arg(raw_value: str | None) -> list[str]:
     if not raw_value:
         return []
     return [part.strip() for part in raw_value.split(",") if part.strip()]
+
+
+def _sanitize_output_path(output_path: str | None) -> str | None:
+    """Return a valid output path or ``None`` for blank/placeholder labels.
+
+    Guards against smaller local models copying prompt context labels such as
+    ``"Suggested Profile Path"`` or ``"<path>"`` literally as filenames.
+
+    Args:
+        output_path: Optional output file path supplied by a tool caller.
+
+    Returns:
+        Cleaned path string when safe to write, otherwise ``None``.
+    """
+    if not output_path:
+        return None
+    cleaned = output_path.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("<") and cleaned.endswith(">"):
+        return None
+    if cleaned.lower() in _PLACEHOLDER_OUTPUT_PATHS:
+        return None
+    return cleaned
 
 
 def _format_draft_markdown(result: ApplicationDraftResult) -> str:
@@ -266,7 +327,7 @@ def build_agent_tools(
             per-agent metadata reporting.
 
     Returns:
-        Ordered list of 9 ``BaseTool`` instances matching ``TOOL_CATALOG``.
+        Ordered list of 11 ``BaseTool`` instances matching ``TOOL_CATALOG``.
     """
     active_agent_settings = agent_llm_settings or (
         AgentLLMSettings.from_default(settings)
@@ -280,7 +341,8 @@ def build_agent_tools(
         return role_clients.get(role, llm_client)
 
     active_orchestrator = orchestrator or JobMatchOrchestrator(
-        llm_client=_client_for("agent_matching")
+        llm_client=_client_for("agent_matching"),
+        cv_parser=CVProfileParser(llm_client=_client_for("agent_profile")),
     )
 
     @tool
@@ -325,9 +387,15 @@ def build_agent_tools(
     ) -> dict[str, object]:
         """Fetch and Stage-1 pre-rank job offers without calling an LLM.
 
+        Supported live job boards: ``arbeitnow``, ``remotive``, ``jobicy``,
+        ``himalayas``, ``remoteok``, or ``"all"``.
+
         Args:
-            live: When ``True``, query free public job boards; else read local JSON.
-            sources: Comma-separated live source names or ``"all"``.
+            live: When ``True``, query free public job boards; else read local
+                JSON.
+            sources: Comma-separated supported live board names (``arbeitnow``,
+                ``remotive``, ``jobicy``, ``himalayas``, ``remoteok``) or
+                ``"all"``.
             jobs_path: Path to local job offers JSON when ``live=False``.
             profile_path: Optional candidate profile JSON path for pre-ranking.
             keyword: Optional keyword filter applied to fetched job offers.
@@ -347,7 +415,15 @@ def build_agent_tools(
             )
             warnings = list(aggregator.last_errors)
         else:
-            offers = JsonJobSource().load_jobs(Path(jobs_path), limit=limit)
+            if profile is not None:
+                all_offers = JsonJobSource().load_jobs(Path(jobs_path), limit=None)
+                all_offers.sort(
+                    key=lambda offer: _profile_relevance_score(offer, profile),
+                    reverse=True,
+                )
+                offers = all_offers[:limit]
+            else:
+                offers = JsonJobSource().load_jobs(Path(jobs_path), limit=limit)
             warnings = []
 
         return {
@@ -370,15 +446,165 @@ def build_agent_tools(
         Returns:
             Dictionary containing the parsed ``profile`` and ``saved_to`` path.
         """
-        parser = CVProfileParser(llm_client=_client_for("agent_cv"))
+        parser = CVProfileParser(llm_client=_client_for("agent_profile"))
         profile = parser.parse_pdf(Path(pdf_path))
         saved_to: str | None = None
-        if output_path:
-            written = parser.save_profile_json(profile, Path(output_path))
+        safe_output_path = _sanitize_output_path(output_path)
+        if safe_output_path:
+            written = parser.save_profile_json(profile, Path(safe_output_path))
             saved_to = str(written)
         return {
             "profile": profile.model_dump(),
+            "cv_path": str(pdf_path),
             "saved_to": saved_to,
+            "highlights": format_profile_highlights(profile, saved_to=saved_to),
+        }
+
+    @tool
+    def get_candidate_profile(profile_path: str) -> dict[str, object]:
+        """Read a saved CandidateProfile JSON and return profile highlights.
+
+        Args:
+            profile_path: Path to the saved ``CandidateProfile`` JSON file.
+
+        Returns:
+            Dictionary containing ``profile``, ``profile_path``, and formatted
+            ``highlights``.
+        """
+        path = Path(profile_path)
+        profile = ProfileLoader().load(path)
+        return {
+            "profile": profile.model_dump(),
+            "profile_path": str(path),
+            "highlights": format_profile_highlights(profile, saved_to=str(path)),
+        }
+
+    @tool
+    def update_candidate_profile(
+        profile_path: str,
+        name: str | None = None,
+        title: str | None = None,
+        target_roles: str | None = None,
+        contract_types: str | None = None,
+        experience_level: str | None = None,
+        years_experience: int | None = None,
+        skills: str | None = None,
+        preferred_locations: str | None = None,
+        mobility: str | None = None,
+        work_modes: str | None = None,
+        domains: str | None = None,
+        languages: str | None = None,
+        interests: str | None = None,
+        summary: str | None = None,
+    ) -> dict[str, object]:
+        """Update specific fields of a saved CandidateProfile JSON cleanly.
+
+        Pass ``None`` to leave a field unchanged, or ``""`` to clear an
+        optional string or list field. When ``contract_types`` or
+        ``target_roles`` change, dropped old values are removed from
+        ``keywords`` before merging the updated values.
+
+        Args:
+            profile_path: Path to the saved ``CandidateProfile`` JSON file.
+            name: Optional updated candidate full name.
+            title: Optional updated primary job title.
+            target_roles: Optional comma-separated target job titles.
+            contract_types: Optional comma-separated sought contracts/tracks.
+            experience_level: Optional updated seniority tier.
+            years_experience: Optional updated years of experience (0-60).
+            skills: Optional comma-separated technical/domain skills.
+            preferred_locations: Optional comma-separated target locations.
+            mobility: Optional updated geographic mobility note.
+            work_modes: Optional comma-separated work modes.
+            domains: Optional comma-separated target domains/sectors.
+            languages: Optional comma-separated spoken/working languages.
+            interests: Optional comma-separated career interests.
+            summary: Optional updated short narrative summary.
+
+        Returns:
+            Dictionary containing updated ``profile``, ``profile_path``,
+            ``updated_fields``, and formatted ``highlights``.
+        """
+        path = Path(profile_path)
+        existing = ProfileLoader().load(path)
+        data: dict[str, object] = existing.model_dump()
+        updated_fields: list[str] = []
+
+        old_contracts = list(existing.contract_types)
+        old_roles = list(existing.target_roles)
+        removed_keyword_keys: set[str] = set()
+
+        scalar_updates: dict[str, object | None] = {
+            "name": name,
+            "title": title,
+            "experience_level": experience_level,
+            "years_experience": years_experience,
+            "mobility": mobility,
+            "summary": summary,
+        }
+        for field_name, value in scalar_updates.items():
+            if value is not None:
+                data[field_name] = value
+                updated_fields.append(field_name)
+
+        list_updates: dict[str, str | None] = {
+            "target_roles": target_roles,
+            "contract_types": contract_types,
+            "skills": skills,
+            "preferred_locations": preferred_locations,
+            "work_modes": work_modes,
+            "domains": domains,
+            "languages": languages,
+            "interests": interests,
+        }
+        for field_name, raw_value in list_updates.items():
+            if raw_value is None:
+                continue
+            tokens = _split_csv_arg(raw_value)
+            if field_name == "contract_types":
+                tokens = normalize_contract_types(tokens)
+                new_keys = {item.lower() for item in tokens}
+                removed_keyword_keys.update(
+                    item.lower()
+                    for item in old_contracts
+                    if item.lower() not in new_keys
+                )
+            elif field_name == "work_modes":
+                tokens = normalize_work_modes(tokens)
+            elif field_name == "target_roles":
+                new_keys = {item.lower() for item in tokens}
+                removed_keyword_keys.update(
+                    item.lower() for item in old_roles if item.lower() not in new_keys
+                )
+            data[field_name] = tokens
+            updated_fields.append(field_name)
+
+        if "contract_types" in updated_fields or "target_roles" in updated_fields:
+            raw_keywords = existing.keywords
+            filtered_keywords = [
+                kw
+                for kw in raw_keywords
+                if kw.strip().lower() not in removed_keyword_keys
+            ]
+            additions = list(data["contract_types"]) + list(data["target_roles"])  # type: ignore[arg-type]
+            merged_keywords: list[str] = []
+            seen: set[str] = set()
+            for item in filtered_keywords + additions:
+                cleaned = str(item).strip()
+                key = cleaned.lower()
+                if cleaned and key not in seen:
+                    seen.add(key)
+                    merged_keywords.append(cleaned)
+            data["keywords"] = merged_keywords
+
+        updated = CandidateProfile.model_validate(data)
+        parser = CVProfileParser(llm_client=_client_for("agent_profile"))
+        written = parser.save_profile_json(updated, path)
+        return {
+            "profile": updated.model_dump(),
+            "profile_path": str(written),
+            "updated_fields": updated_fields,
+            "highlights": format_profile_highlights(updated, saved_to=str(written)),
         }
 
     @tool
@@ -535,9 +761,9 @@ def build_agent_tools(
             )
 
         if cv_path:
-            profile = CVProfileParser(llm_client=_client_for("agent_cv")).parse_pdf(
-                Path(cv_path)
-            )
+            profile = CVProfileParser(
+                llm_client=_client_for("agent_profile")
+            ).parse_pdf(Path(cv_path))
         else:
             profile = ProfileLoader().load(Path(profile_path))
 
@@ -624,9 +850,9 @@ def build_agent_tools(
             Dictionary containing the serialized ``report`` and ``saved_to`` path.
         """
         if cv_path:
-            profile = CVProfileParser(llm_client=_client_for("agent_cv")).parse_pdf(
-                Path(cv_path)
-            )
+            profile = CVProfileParser(
+                llm_client=_client_for("agent_profile")
+            ).parse_pdf(Path(cv_path))
         else:
             profile = ProfileLoader().load(Path(profile_path))
 
@@ -784,6 +1010,8 @@ def build_agent_tools(
         list_job_sources,
         search_job_offers,
         import_cv_profile,
+        get_candidate_profile,
+        update_candidate_profile,
         match_and_rank_jobs,
         compare_cv_to_offer,
         draft_application,

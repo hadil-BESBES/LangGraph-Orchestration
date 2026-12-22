@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
+import os
+import re
+import select
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -51,6 +55,34 @@ from job_match_agent.skill_gap_advisor import SkillGapAdvisor
 
 LIVE_LOG_PATH = Path(".cache/live_terminal.log")
 
+_PANEL_HORIZONTAL_BORDER_RE = re.compile(r"^\s*[╭╰├┌└][─━─]+[╮╯┤┐┘]\s*$")
+
+
+def _clean_pasted_chat_text(text: str) -> str:
+    """Strip Rich panel box-drawing borders copied alongside pasted chat text.
+
+    Args:
+        text: Raw user chat input that may include copied ``│`` borders or
+            horizontal ``╭───╮`` / ``╰───╯`` lines from terminal panels.
+
+    Returns:
+        Cleaned text with box-drawing borders removed and internal newlines
+        preserved.
+    """
+    cleaned_lines: list[str] = []
+    for line in text.splitlines():
+        if _PANEL_HORIZONTAL_BORDER_RE.match(line):
+            continue
+        stripped = line
+        if stripped.lstrip().startswith("│"):
+            stripped = stripped.lstrip()[1:]
+            if stripped.startswith(" "):
+                stripped = stripped[1:]
+        if stripped.rstrip().endswith("│"):
+            stripped = stripped.rstrip()[:-1].rstrip()
+        cleaned_lines.append(stripped)
+    return "\n".join(cleaned_lines).strip()
+
 
 class _TeeStream:
     """Mirror terminal output to both stdout and a live log file for Wave Terminal."""
@@ -96,6 +128,52 @@ def _parse_csv(raw_value: str) -> list[str]:
         List of stripped non-empty tokens.
     """
     return [part.strip() for part in raw_value.split(",") if part.strip()]
+
+
+def _mask_secret(value: str) -> str:
+    """Return a masked representation of a secret value for log output.
+
+    Args:
+        value: Raw secret string such as an API key.
+
+    Returns:
+        Redacted string preserving ``"ollama"`` and hiding sensitive characters.
+    """
+    if value == "ollama":
+        return "ollama"
+    if len(value) <= 4:
+        return "***"
+    return f"{value[:3]}***"
+
+
+def _redact_cli_args(raw_args: Sequence[str]) -> list[str]:
+    """Mask ``--api-key`` values in CLI argument lists before logging to disk.
+
+    Handles both ``--api-key <value>`` and ``--api-key=<value>`` forms.
+
+    Args:
+        raw_args: Raw CLI arguments passed to ``JobAgentCLI.run()``.
+
+    Returns:
+        Copy of ``raw_args`` with any API key values redacted.
+    """
+    redacted: list[str] = []
+    redact_next = False
+    for arg in raw_args:
+        if redact_next:
+            redacted.append(_mask_secret(arg))
+            redact_next = False
+            continue
+        if arg == "--api-key":
+            redacted.append(arg)
+            redact_next = True
+            continue
+        if arg.startswith("--api-key="):
+            secret = arg.split("=", 1)[1]
+            redacted.append(f"--api-key={_mask_secret(secret)}")
+            continue
+        redacted.append(arg)
+    return redacted
 
 
 class JobAgentCLI:
@@ -460,7 +538,7 @@ class JobAgentCLI:
         graph_parser.add_argument(
             "--multi-agent",
             action="store_true",
-            help="Render the scoping + 4 executor multi-agent graph instead.",
+            help="Render the scoping + 5 executor multi-agent graph instead.",
         )
         graph_parser.add_argument(
             "--output",
@@ -475,7 +553,7 @@ class JobAgentCLI:
         )
         subparsers.add_parser(
             "agents",
-            help="List the scoping agent and 4 specialized executor agents.",
+            help="List the scoping agent and 5 specialized executor agents.",
         )
 
         chat_parser = subparsers.add_parser(
@@ -808,6 +886,10 @@ class JobAgentCLI:
         table.add_row("[bold cyan]Name[/bold cyan]", profile.name)
         table.add_row("[bold cyan]Title[/bold cyan]", profile.title)
         table.add_row(
+            "[bold cyan]Target Roles[/bold cyan]",
+            ", ".join(profile.target_roles or [profile.title]),
+        )
+        table.add_row(
             "[bold cyan]Level[/bold cyan]",
             f"{profile.experience_level} ({profile.years_experience} yrs)",
         )
@@ -818,6 +900,14 @@ class JobAgentCLI:
         table.add_row(
             "[bold cyan]Locations[/bold cyan]",
             ", ".join(profile.preferred_locations) or "None specified",
+        )
+        table.add_row(
+            "[bold cyan]Mobility[/bold cyan]",
+            profile.mobility or "None specified",
+        )
+        table.add_row(
+            "[bold cyan]Work Modes[/bold cyan]",
+            ", ".join(profile.work_modes) or "None specified",
         )
         table.add_row("[bold cyan]Skills[/bold cyan]", ", ".join(profile.skills))
         table.add_row(
@@ -897,7 +987,7 @@ class JobAgentCLI:
         Returns:
             Process exit code (``0`` on success).
         """
-        settings = self._resolve_settings(args, role="agent_cv")
+        settings = self._resolve_settings(args, role="agent_profile")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
         self._console.print(
             "[dim]Extracting text and generating structured profile from "
@@ -979,8 +1069,13 @@ class JobAgentCLI:
         """
         settings = self._resolve_settings(args, role="agent_matching")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
+        profile_settings = self._resolve_settings(args, role="agent_profile")
+        profile_client = self._llm_client or LangChainOpenAIClient(
+            settings=profile_settings
+        )
         orchestrator = JobMatchOrchestrator(
             llm_client=client,
+            cv_parser=CVProfileParser(llm_client=profile_client),
             on_progress=lambda job: self._console.print(
                 f"[dim]Evaluating job: {job.title} @ {job.company}...[/dim]"
             ),
@@ -1089,8 +1184,13 @@ class JobAgentCLI:
 
         settings = self._resolve_settings(args, role="agent_matching")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
+        profile_settings = self._resolve_settings(args, role="agent_profile")
+        profile_client = self._llm_client or LangChainOpenAIClient(
+            settings=profile_settings
+        )
         orchestrator = JobMatchOrchestrator(
             llm_client=client,
+            cv_parser=CVProfileParser(llm_client=profile_client),
             on_progress=lambda job: self._console.print(
                 f"[dim]Scoring compatibility vs {job.title} @ {job.company}...[/dim]"
             ),
@@ -1186,7 +1286,7 @@ class JobAgentCLI:
         app_client = self._llm_client or LangChainOpenAIClient(settings=app_settings)
 
         if args.cv is not None:
-            cv_settings = self._resolve_settings(args, role="agent_cv")
+            cv_settings = self._resolve_settings(args, role="agent_profile")
             cv_client = self._llm_client or LangChainOpenAIClient(settings=cv_settings)
             self._console.print(
                 f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
@@ -1306,10 +1406,14 @@ class JobAgentCLI:
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
 
         if args.cv is not None:
+            profile_settings = self._resolve_settings(args, role="agent_profile")
+            profile_client = self._llm_client or LangChainOpenAIClient(
+                settings=profile_settings
+            )
             self._console.print(
                 f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
             )
-            base_profile = CVProfileParser(llm_client=client).parse_pdf(args.cv)
+            base_profile = CVProfileParser(llm_client=profile_client).parse_pdf(args.cv)
         else:
             base_profile = ProfileLoader().load(args.profile)
 
@@ -1629,7 +1733,7 @@ class JobAgentCLI:
         self,
         agent_settings: AgentLLMSettings | None = None,
     ) -> int:
-        """Display the scoping agent and 4 executor agents with active models.
+        """Display the scoping agent and 5 executor agents with active models.
 
         Args:
             agent_settings: Optional resolved ``AgentLLMSettings`` showing the
@@ -1639,7 +1743,7 @@ class JobAgentCLI:
             Process exit code (``0`` on success).
         """
         resolved_settings = agent_settings or AgentLLMSettings.from_env()
-        table = Table(title="Multi-Agent Architecture (Scoping + 4 Executor Agents)")
+        table = Table(title="Multi-Agent Architecture (Scoping + 5 Executor Agents)")
         table.add_column("Agent Role", style="bold cyan", no_wrap=True)
         table.add_column("Active Model & Tier", style="magenta")
         table.add_column("Scope")
@@ -1664,15 +1768,80 @@ class JobAgentCLI:
         return 0
 
     def _read_chat_input(self) -> str:
-        """Read one line of user input during interactive chat mode.
+        """Read one user message during chat with arrow-key editing and pastes.
+
+        Reads the first line via ``input()`` so ``readline``/``libedit`` arrow
+        keys and history work normally. On an interactive TTY, checks OS
+        ``stdin`` immediately after line 1 and drains any buffered multi-line
+        paste chunks (waiting for one final Enter if the burst lacks a trailing
+        newline so the last line is never cut off). Users can also type
+        ``/paste`` or triple double-quotes to enter explicit multi-line mode
+        ending with ``END`` or the same marker.
 
         Returns:
-            Stripped user input string, or ``"exit"`` on EOF/interrupt.
+            Cleaned, stripped user input string (preserving internal newlines),
+            or ``"exit"`` on EOF/interrupt.
         """
         try:
-            return input("You > ").strip()
+            first_line = input("You > ")
         except (EOFError, KeyboardInterrupt):
             return "exit"
+
+        if first_line.strip() in {'"""', "/paste"}:
+            self._console.print(
+                "[dim]Multi-line mode — paste text and finish with "
+                "'\"\"\"' or 'END' on its own line.[/dim]"
+            )
+            lines: list[str] = []
+            while True:
+                try:
+                    line = input("... ")
+                except (EOFError, KeyboardInterrupt):
+                    break
+                if line.strip() in {'"""', "END"}:
+                    break
+                lines.append(line)
+            return _clean_pasted_chat_text("\n".join(lines))
+
+        collected_text = first_line
+        if sys.stdin.isatty():
+            try:
+                fd = sys.stdin.fileno()
+
+                def _drain(timeout: float) -> bytes:
+                    chunks: list[bytes] = []
+                    while True:
+                        ready, _, _ = select.select([fd], [], [], timeout)
+                        if not ready:
+                            break
+                        data = os.read(fd, 65536)
+                        if not data:
+                            break
+                        chunks.append(data)
+                        timeout = 0.25
+                    return b"".join(chunks)
+
+                extra_bytes = _drain(0.05)
+                if extra_bytes:
+                    if not extra_bytes.endswith(b"\n"):
+                        self._console.print(
+                            "[dim]Multi-line paste detected — press Enter to "
+                            "send...[/dim]"
+                        )
+                        tail_chunk = os.read(fd, 65536)
+                        if tail_chunk:
+                            separator = (
+                                b"" if tail_chunk.startswith((b"\n", b"\r")) else b"\n"
+                            )
+                            extra_bytes += separator + tail_chunk + _drain(0.15)
+                    extra_text = extra_bytes.decode("utf-8", errors="replace")
+                    collected_text = f"{first_line}\n{extra_text}"
+            except (EOFError, KeyboardInterrupt):
+                return "exit"
+            except (OSError, ValueError):
+                pass
+
+        return _clean_pasted_chat_text(collected_text)
 
     def _run_chat(self, args: argparse.Namespace) -> int:
         """Run an interactive multi-turn multi-agent chat loop.
@@ -1683,6 +1852,11 @@ class JobAgentCLI:
         Returns:
             Process exit code (``0`` on success).
         """
+        try:
+            importlib.import_module("readline")
+        except ImportError:
+            pass
+
         agent_settings = self._resolve_agent_llm_settings(args)
         settings = agent_settings.default
 
@@ -1700,17 +1874,31 @@ class JobAgentCLI:
         self._console.print(
             Panel(
                 f"[dim]Routing: {active_models_summary} | "
-                f"Thread: {args.thread_id} (type 'exit' to quit)[/dim]\n\n"
+                f"Thread: {args.thread_id} (type '/paste' for multi-line offers, "
+                "'exit' to quit)[/dim]\n\n"
                 f"{greeting}",
                 title="LangGraph Multi-Agent Chat",
             )
         )
         while True:
             user_input = self._read_chat_input()
-            if not user_input or user_input.lower() in {"exit", "quit"}:
+            if not user_input:
+                continue
+            if user_input.lower() in {"exit", "quit"}:
                 self._console.print("[dim]Ending chat session.[/dim]")
                 break
-            turn = orchestrator.chat(user_input, thread_id=args.thread_id)
+            try:
+                turn = orchestrator.chat(user_input, thread_id=args.thread_id)
+            except Exception as exc:
+                self._console.print(
+                    Panel(
+                        f"[red]{exc}[/red]\n\n"
+                        "[dim]Tip: for very long job offers, you can also type "
+                        "'/paste' first or save the offer to a .txt file.[/dim]",
+                        title="Error",
+                    )
+                )
+                continue
             agents_label = (
                 ", ".join(turn.agents_invoked)
                 if turn.agents_invoked
@@ -1747,7 +1935,9 @@ class JobAgentCLI:
         if self._injected_console is None:
             LIVE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             mirror_file = LIVE_LOG_PATH.open("a", encoding="utf-8")
-            mirror_file.write(f"\n$ {self.prog} {' '.join(raw_args)}\n")
+            mirror_file.write(
+                f"\n$ {self.prog} {' '.join(_redact_cli_args(raw_args))}\n"
+            )
             mirror_file.flush()
             self._console = Console(
                 file=_TeeStream(sys.stdout, mirror_file),

@@ -27,20 +27,20 @@
 
 **Job-Search-Agent** is a production-minded **multi-agent LangGraph system** and **Model Context Protocol ([MCP](https://modelcontextprotocol.io/)) v2 server** (`job-search-agent`) that automates bilingual **English / French** job hunting (`CDI`, `CDD`, `Full-time`, `Internship`). It parses PDF CVs, runs hybrid **`0–100%` ATS compatibility audits**, aggregates live postings across **5 zero-API-key job boards**, scores opportunities via parallel map-reduce fan-out with **4 self-critique subgraphs**, researches hiring companies, builds upskilling roadmaps, and drafts tailored outreach—without fabricating candidate credentials.
 
-Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any **Bring-Your-Own-Key (BYOK)** OpenAI-compatible provider (OpenAI, Groq, OpenRouter, Mistral), or plug all 9 tools directly into **Claude Desktop**, **Cursor**, or external LangGraph agents via `uv run python mcp_server.py`.
+Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any **Bring-Your-Own-Key (BYOK)** OpenAI-compatible provider (OpenAI, Groq, OpenRouter, Mistral), or plug all 11 tools directly into **Claude Desktop**, **Cursor**, or external LangGraph agents via `uv run python mcp_server.py`.
 
 ---
 
 ## Key Features
 
-- **Scoping + 4-Executor Multi-Agent Architecture:** A toolless `scoping_agent` (`0` tools) greets users, clarifies missing inputs, declines out-of-scope requests, and dispatches tasks sequentially to 4 strictly allowlisted executor agents (`agent_discovery`, `agent_matching`, `agent_cv`, `agent_application` — `3 / 2 / 3 / 1` split).
-- **Per-Agent Heterogeneous Model & Key Routing:** Assign each agent its own endpoint, model, API key, and temperature (`SCOPING_AGENT_LLM_*`, `MATCHING_AGENT_LLM_*`, `CV_AGENT_LLM_*`, `APPLICATION_AGENT_LLM_*`, `DISCOVERY_AGENT_LLM_*`) based on task strength—or inherit automatically from global `LLM_*` defaults.
+- **Scoping + 5-Executor Multi-Agent Architecture:** A toolless `scoping_agent` (`0` tools) greets and onboards users, clarifies missing inputs, declines out-of-scope requests, and dispatches tasks sequentially to 5 strictly allowlisted executor agents (`agent_discovery`, `agent_matching`, `agent_profile`, `agent_cv`, `agent_application` — `3 / 2 / 3 / 2 / 1` split).
+- **Per-Agent Heterogeneous Model & Key Routing:** Assign each agent its own endpoint, model, API key, and temperature (`SCOPING_AGENT_LLM_*`, `DISCOVERY_AGENT_LLM_*`, `MATCHING_AGENT_LLM_*`, `PROFILE_AGENT_LLM_*`, `CV_AGENT_LLM_*`, `APPLICATION_AGENT_LLM_*`) based on task strength—or inherit automatically from global `LLM_*` defaults.
 - **Stateful LangGraph Map-Reduce & HITL:** `JobMatchOrchestrator` coordinates `ingest_profile`, conditional job acquisition, optional human-in-the-loop `interrupt()` review (`--interactive`), parallel `Send` worker fan-out, and `operator.add` reduction.
 - **4 Self-Critique & Auto-Retry Subgraphs:** Generator-critic loops (`EvaluationCritic`, `DraftCritic`, `SkillGapCritic`, `ATSCoachingCritic`) backed by **Pydantic v2** schemas automatically catch malformed JSON, unfilled `[Placeholders]`, and score/skill contradictions.
 - **Hybrid Bilingual ATS CV Checker (`0–100%`):** Combines deterministic `pypdf` audits (extractability, length, contact signals, EN/FR ATS sections, formatting, and offer keyword `%`, works with `--no-llm`) with optional self-critiqued LLM coaching.
-- **Official MCP v2 Server (`job-search-agent`):** Exposes all 9 focused tools over `stdio` (with `stderr`-only logs) or `streamable-http` / `sse` via `uv run python mcp_server.py` or `uv run job-agent-mcp`.
+- **Official MCP v2 Server (`job-search-agent`):** Exposes all 11 focused tools over `stdio` (with `stderr`-only logs) or `streamable-http` / `sse` via `uv run python mcp_server.py` or `uv run job-agent-mcp`.
 - **5 Free Zero-Key Live Job Boards + DuckDuckGo Intel:** Aggregates, cleans HTML, deduplicates, and Stage-1 pre-ranks offers (`3x` weight on `CDI`/`CDD`/contract match) from `Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, and `RemoteOK`, plus DuckDuckGo engineering stack detection.
-- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **89 offline `pytest` tests** in GitHub Actions CI, and `pre-commit` + `betterleaks` secret scanning.
+- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **104 offline `pytest` tests** in GitHub Actions CI, and `pre-commit` + `betterleaks` secret scanning.
 
 ---
 
@@ -48,15 +48,16 @@ Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any 
 
 ![Job-Search-Agent Excalidraw Architecture](./docs/assets/architecture-pipeline.svg)
 
-1. **Entry Points (`CLI` & `MCP v2 Server`):** Interact via Rich terminal commands (mirrored to `.cache/live_terminal.log` for Wave Terminal) or expose the 9 tools over `stdio` / `streamable-http` using `mcp>=2.0.0`.
+1. **Entry Points (`CLI` & `MCP v2 Server`):** Interact via Rich terminal commands (mirrored to `.cache/live_terminal.log` for Wave Terminal) or expose the 11 tools over `stdio` / `streamable-http` using `mcp>=2.0.0`.
 2. **LangGraph Multi-Agent Core (`MultiAgentOrchestrator` + `InMemorySaver`):** `scoping_agent` emits a validated `ScopingDecision` (`direct_reply`, `clarify`, or `delegate`), dispatching ordered tasks to strictly isolated executors powered by parallel `Send` fan-out, HITL `interrupt()`, and 4 self-critique retry loops:
 
 | Agent Role | Scope | Allowed Tools |
 |---|---|---|
-| `scoping_agent` | Entry gatekeeper: greets, clarifies missing inputs, declines out-of-scope asks, delegates, and synthesizes multi-step replies. | *(none — router only)* |
+| `scoping_agent` | Entry gatekeeper: greets and onboards the user (requests a PDF CV), clarifies missing inputs, declines out-of-scope asks, delegates, and synthesizes multi-step replies. | *(none — router only)* |
 | `agent_discovery` | Job board discovery, live/local offer search with Stage-1 pre-ranking, and public company research. | `list_job_sources`, `search_job_offers`, `research_company` |
 | `agent_matching` | Deep candidate-to-offer compatibility scoring, ranking, and single-offer comparison. | `match_and_rank_jobs`, `compare_cv_to_offer` |
-| `agent_cv` | PDF CV parsing, hybrid ATS compatibility auditing (`0–100%`), skill-gap analysis, and CV tailoring. | `import_cv_profile`, `check_cv_ats`, `analyze_skill_gaps` |
+| `agent_profile` | Candidate onboarding & `CandidateProfile` lifecycle: bilingual PDF CV parsing, viewing highlights anytime, and editing profile fields. | `import_cv_profile`, `get_candidate_profile`, `update_candidate_profile` |
+| `agent_cv` | CV quality & career coaching: hybrid ATS compatibility auditing (`0–100%`), skill-gap analysis, and CV bullet tailoring. | `check_cv_ats`, `analyze_skill_gaps` |
 | `agent_application` | Tailored cover letters, recruiter emails, and LinkedIn outreach copywriting. | `draft_application` |
 
 3. **Privacy-First Backends & CI/CD:** `LangChainOpenAIClient` (with 3-tier JSON/structured fallback for local Ollama and BYOK endpoints), 5 public job APIs, DuckDuckGo search, gitignored local files, and `betterleaks` pre-commit protection.
@@ -71,10 +72,12 @@ flowchart TD
     SCOPE -->|delegate| DISPATCH["dispatch_task<br/>(Next Scoped Step)"]
     DISPATCH -->|agent_discovery| DISC["agent_discovery (3 tools)"]
     DISPATCH -->|agent_matching| MATCH["agent_matching (2 tools)"]
-    DISPATCH -->|agent_cv| CV["agent_cv (3 tools)"]
+    DISPATCH -->|agent_profile| PROF["agent_profile (3 tools)"]
+    DISPATCH -->|agent_cv| CV["agent_cv (2 tools)"]
     DISPATCH -->|agent_application| APP["agent_application (1 tool)"]
     DISC --> DISPATCH
     MATCH --> DISPATCH
+    PROF --> DISPATCH
     CV --> DISPATCH
     APP --> DISPATCH
     DISPATCH -->|all tasks complete| SYNTH["synthesize_response"]
@@ -91,32 +94,25 @@ flowchart TD
 
 ```text
 ╭─────────────────────── LangGraph Multi-Agent Chat ───────────────────────╮
-│ Model: gemma4:e4b | Mode: multi-agent (scoping + 4 executors) | Thread:  │
+│ Routing: scoping_agent=gemma4:e4b, ... | Thread: chat-default            │
 │                                                                          │
-│ Hello! How can I help you today? I can help you with:                    │
+│ Hello! I'm Job-Search-Agent, your AI job-search assistant.               │
 │                                                                          │
-│ Job Discovery:                                                           │
-│ - List available job sources                                             │
-│ - Search job offers from available sources                               │
-│ - Research a company (products, tech stack, and recent news)             │
+│ Let's start by providing the path to your PDF CV file (for example:      │
+│ my_cv.pdf) so I can parse it and extract your CandidateProfile.          │
 │                                                                          │
-│ Job Matching:                                                            │
-│ - Match and rank fetched job offers against your profile                 │
-│ - Match and score a proposed external job offer against your profile     │
-│                                                                          │
-│ CV & ATS Analysis:                                                       │
-│ - Parse your CV PDF into a validated CandidateProfile                    │
-│ - Check if your CV is ATS-compatible (score % and concrete fixes)        │
-│ - Analyze skill gaps, suggest CV improvements, and build an upskilling   │
-│   roadmap                                                                │
-│                                                                          │
-│ Application Drafting:                                                    │
-│ - Draft a tailored cover letter, recruiter email, and LinkedIn message   │
-│                                                                          │
-│ Where do you want to start?                                              │
+│ (Or tell me directly if you'd rather search job offers, research a       │
+│ company, or use a sample profile first.)                                 │
 ╰──────────────────────────────────────────────────────────────────────────╯
-You > Audit my CV examples/cv.pdf without LLM and search local jobs
-Route: delegate | Agents: agent_cv, agent_discovery | Tools: check_cv_ats, search_job_offers
+You > my_cv.pdf
+Route: delegate | Agents: agent_profile | Tools: import_cv_profile
+CandidateProfile Highlights:
+- Full Name: Hadil Besbes
+- Target Roles: AI Engineer, Backend Developer
+- Looking For (Contracts / Track): CDI, PhD
+- Seniority Level: Junior | Years of Experience: 2
+- Target Locations: Paris | Mobility: Île-de-France
+Does everything look accurate? Edit any field or reply "confirm" to see actions.
 ```
 
 ### Hybrid ATS Audit (`uv run job-agent ats-check --cv my_cv.pdf --no-llm`)
@@ -133,12 +129,12 @@ Route: delegate | Agents: agent_cv, agent_discovery | Tools: check_cv_ats, searc
 
 ## Engineering & Design Decisions
 
-- **Least-Privilege Multi-Agent Split (`3 / 2 / 3 / 1`):** Splitting 9 tools across `scoping_agent` (`0` tools) and 4 hard-allowlisted executors (`ScopedExecutorAgent`) reduces tool-selection ambiguity on smaller local models (Ollama) and lets each agent's scope, prompts, and tool bindings be unit-tested in isolation.
-- **Tiered Model Routing by Strength:** Lightweight routing (`scoping_agent`) and retrieval (`agent_discovery`) can use fast, low-cost local or Groq/mini models, while `agent_matching` (scoring/critique), `agent_cv` (local RGPD Ollama or high-precision structured JSON), and `agent_application` (copywriting) can each point to stronger specialized providers.
+- **Least-Privilege Multi-Agent Split (`3 / 2 / 3 / 2 / 1`):** Splitting 11 tools across `scoping_agent` (`0` tools) and 5 hard-allowlisted executors (`ScopedExecutorAgent`) caps every executor at ≤3 tools, reducing tool-selection ambiguity on smaller local models (Ollama) and letting each agent's scope, prompts, and tool bindings be unit-tested in isolation.
+- **Tiered Model Routing by Strength:** Lightweight routing (`scoping_agent`) and retrieval (`agent_discovery`) can use fast, low-cost local or Groq/mini models; `agent_profile` stays local on Ollama for RGPD-private CV parsing and zero-LLM profile CRUD; while `agent_matching` (scoring/critique), `agent_cv` (ATS & skill-gap coaching), and `agent_application` (copywriting) can each point to stronger specialized providers.
 - **Hybrid Deterministic + LLM Execution:** High-frequency, objective checks (`pypdf` text/section/contact extraction, `CDI`/`CDD` normalization, Stage-1 weighted keyword pre-ranking, and DuckDuckGo tech-signal detection) run deterministically at zero token cost, reserving LLM calls strictly for semantic evaluation and copywriting.
 - **Bounded Self-Critique Loops over One-Shot Generation:** Rather than trusting raw LLM outputs, 4 LangGraph subgraphs validate every payload against **Pydantic v2** contracts and deterministic critics, feeding exact validation errors back to the generator up to `--max-retries`.
 - **RGPD / Privacy-by-Design:** Running against local Ollama keeps candidate CVs 100% on-premise with zero external PII transmission; external job-board APIs and DuckDuckGo only ever receive search keywords or company names.
-- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **89 deterministic tests** to run in ~1.5s inside GitHub Actions CI with zero external API keys or network calls.
+- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **104 deterministic tests** to run in ~1.5s inside GitHub Actions CI with zero external API keys or network calls.
 
 ---
 
@@ -168,15 +164,16 @@ LLM_TEMPERATURE=0.2
 | `SCOPING_AGENT_LLM_*` | Inherits from `LLM_*` | Fast low-latency router (e.g., `llama-3.1-8b-instant`, `temp=0.0`) |
 | `DISCOVERY_AGENT_LLM_*` | Inherits from `LLM_*` | Lightweight tool caller (most discovery tools are zero-LLM) |
 | `MATCHING_AGENT_LLM_*` | Inherits from `LLM_*` | Strong reasoning for scoring & self-critique (e.g., `gpt-4o-mini`) |
-| `CV_AGENT_LLM_*` | Inherits from `LLM_*` | High-precision structured JSON or local Ollama (RGPD CV privacy) |
+| `PROFILE_AGENT_LLM_*` | Inherits from `LLM_*` | Local Ollama (RGPD PDF CV parsing & zero-LLM profile CRUD) |
+| `CV_AGENT_LLM_*` | Inherits from `LLM_*` | Strong coaching & structured critique (ATS & skill-gap roadmaps) |
 | `APPLICATION_AGENT_LLM_*` | Inherits from `LLM_*` | Strong copywriting for cover letters & outreach (e.g., `mistral-large-latest`) |
 
 ### 3. Start Using the Agent
 ```bash
-# Start interactive multi-agent chat (scoping + 4 specialized executors)
+# Start interactive multi-agent chat (scoping + 5 specialized executors)
 uv run job-agent chat
 
-# Inspect active config, specialized agent scopes, or all 9 @tool capabilities
+# Inspect active config, specialized agent scopes, or all 11 @tool capabilities
 uv run job-agent config
 uv run job-agent agents
 uv run job-agent tools
@@ -193,7 +190,7 @@ uv run job-agent match --profile my_profile.local.json --live --sources all --co
 
 ## Agent Tools (`@tool`) & Capabilities
 
-All **9 focused tools** are defined once in [tools.py](./src/job_match_agent/graph/tools.py) and shared across `MultiAgentOrchestrator` (via allowlisted `ScopedExecutorAgent`s) and the `job-search-agent` MCP v2 server:
+All **11 focused tools** are defined once in [tools.py](./src/job_match_agent/graph/tools.py) and shared across `MultiAgentOrchestrator` (via allowlisted `ScopedExecutorAgent`s) and the `job-search-agent` MCP v2 server:
 
 | `@tool` / MCP Tool | Executor Agent | LLM? | What It Does |
 |---|---|---|---|
@@ -202,7 +199,9 @@ All **9 focused tools** are defined once in [tools.py](./src/job_match_agent/gra
 | `research_company` | `agent_discovery` | Optional | Queries DuckDuckGo (HTML + Instant Answer), detects engineering tech signals, and optionally summarizes with LLM. |
 | `match_and_rank_jobs` | `agent_matching` | Yes | Runs `JobMatchOrchestrator` (`Send` parallel fan-out + `EvaluationCritic` retries) and returns ranked matches. |
 | `compare_cv_to_offer` | `agent_matching` | Yes | Scores CV/profile fit against one offer (external URL via JSON-LD/HTML, local file, or inline text). |
-| `import_cv_profile` | `agent_cv` | Yes | Extracts PDF CV text via `pypdf` into a validated `CandidateProfile` JSON (`CDI`/`CDD` normalized). |
+| `import_cv_profile` | `agent_profile` | Yes | Extracts bilingual EN/FR PDF CV text via `pypdf` into a normalized `CandidateProfile` JSON (`target_roles`, `mobility`, contracts, date-based experience fallback). |
+| `get_candidate_profile` | `agent_profile` | No | Reads a saved `CandidateProfile` JSON and returns the full profile plus formatted highlights anytime. |
+| `update_candidate_profile` | `agent_profile` | No | Partially updates a saved `CandidateProfile` JSON (cleaning stale `keywords`), re-validates via Pydantic v2, and saves it. |
 | `check_cv_ats` | `agent_cv` | Optional | Audits parseability, contact info, EN/FR sections, formatting, and offer keyword `%`, returning `0–100%` + fixes. |
 | `analyze_skill_gaps` | `agent_cv` | Yes | Generates grounded CV bullet rewrites and a weekly upskilling roadmap (`SkillGapCritic` verified). |
 | `draft_application` | `agent_application` | Yes | Drafts a self-critiqued cover letter, recruiter email, and LinkedIn DM (`DraftCritic` verified, `.md`/`.json`). |
@@ -211,7 +210,7 @@ All **9 focused tools** are defined once in [tools.py](./src/job_match_agent/gra
 
 ## MCP Integration (Claude Desktop / Cursor)
 
-Expose **Job-Search-Agent** as a standard [MCP v2 server](https://modelcontextprotocol.io/) (`job-search-agent`) backed by `MCPServer` so **Claude Desktop**, **Cursor**, **Antigravity**, or external Python agents can invoke all 9 tools above natively:
+Expose **Job-Search-Agent** as a standard [MCP v2 server](https://modelcontextprotocol.io/) (`job-search-agent`) backed by `MCPServer` so **Claude Desktop**, **Cursor**, **Antigravity**, or external Python agents can invoke all 11 tools above natively:
 
 ```bash
 # Default stdio transport (for Claude Desktop, Cursor, and local MCP clients)
@@ -238,7 +237,7 @@ Add `job-search-agent` to `claude_desktop_config.json` or `.cursor/mcp.json`:
 }
 ```
 
-> **Connect from Other Python / LangGraph Projects:** Any external agent using `mcp` (`stdio_client` / `ClientSession`) or `langchain-mcp-adapters` can launch `uv run python mcp_server.py` (or connect to `--transport streamable-http`) to load all 9 tool schemas automatically.
+> **Connect from Other Python / LangGraph Projects:** Any external agent using `mcp` (`stdio_client` / `ClientSession`) or `langchain-mcp-adapters` can launch `uv run python mcp_server.py` (or connect to `--transport streamable-http`) to load all 11 tool schemas automatically.
 
 ---
 
@@ -249,8 +248,8 @@ Add `job-search-agent` to `claude_desktop_config.json` or `.cursor/mcp.json`:
 | Command | Description |
 |---|---|
 | `uv run job-agent chat` | Starts an interactive multi-turn session powered by `MultiAgentOrchestrator`. |
-| `uv run job-agent agents` | Displays `scoping_agent` and the 4 executor agents with their scopes, actions, and strict tool allowlists. |
-| `uv run job-agent tools` | Lists all 9 registered LangGraph `@tool` capabilities and LLM usage. |
+| `uv run job-agent agents` | Displays `scoping_agent` and the 5 executor agents with their scopes, actions, and strict tool allowlists. |
+| `uv run job-agent tools` | Lists all 11 registered LangGraph `@tool` capabilities and LLM usage. |
 | `uv run job-agent config` | Displays resolved `LLM_BASE_URL`, masked `LLM_API_KEY`, `LLM_MODEL`, and `temperature`. |
 | `uv run job-agent import-cv` | Extracts text from a `--pdf` CV and saves a gitignored `CandidateProfile` JSON. |
 | `uv run job-agent ats-check` | Audits a CV for ATS compatibility (`0–100%`) and concrete fixes (`--no-llm` supported). |
@@ -311,7 +310,7 @@ LangGraph-Orchestration/
 ├── examples/                            # Sample candidate profile, local jobs, and offer text
 ├── src/job_match_agent/
 │   ├── cli.py                           # Rich CLI runner & Wave Terminal live log mirroring
-│   ├── mcp_server.py                    # Official MCP v2 MCPServer exposing all 9 focused tools
+│   ├── mcp_server.py                    # Official MCP v2 MCPServer exposing all 11 focused tools
 │   ├── models.py                        # Strict Pydantic v2 data contracts
 │   ├── llm_client.py                    # LangChainOpenAIClient (ChatOpenAI + Ollama-safe fallback)
 │   ├── cv_parser.py                     # PDF text extraction + deterministic CDI/CDD enrichment
@@ -326,9 +325,9 @@ LangGraph-Orchestration/
 │       ├── state.py                     # TypedDict states + operator.add fan-out reducers
 │       ├── nodes.py                     # Dependency-injected LangGraph nodes & EvaluationCritic
 │       ├── workflow.py                  # JobMatchOrchestrator (Send fan-out + HITL + InMemorySaver)
-│       ├── tools.py                     # 9 explicit LangGraph @tool definitions & TOOL_CATALOG
-│       └── multi_agent.py               # Scoping agent + 4 allowlisted executor agents orchestrator
-└── tests/                               # 89 offline unit, graph, multi-agent, routing, MCP, and repo tests
+│       ├── tools.py                     # 11 explicit LangGraph @tool definitions & TOOL_CATALOG
+│       └── multi_agent.py               # Scoping agent + 5 allowlisted executor agents orchestrator
+└── tests/                               # 104 offline unit, graph, multi-agent, routing, MCP, and repo tests
 ```
 
 ---
@@ -360,7 +359,7 @@ Validated offline with mocked LLM/HTTP boundaries, strict Pydantic v2 validation
 
 | Check | Tool | Coverage / Standard |
 |---|---|---|
-| **Unit, Graph & Repo Tests** | `pytest` | **89 offline tests** covering models, clients, multi-agent scoping/executors, per-agent routing, LangGraph orchestration, HITL, retries, all 9 `@tool`s, MCP server, CLI, and repo compliance. |
+| **Unit, Graph & Repo Tests** | `pytest` | **104 offline tests** covering models, clients, multi-agent scoping/executors, per-agent routing, LangGraph orchestration, HITL, retries, all 11 `@tool`s, MCP server, CLI, and repo compliance. |
 | **Code Formatting** | `black` | 88-character formatting across `src/` and `tests/`. |
 | **Static & Docstring Linting** | `ruff` | `E`, `F`, `I`, `UP`, `B`, `D`, and `DOC` rules (Google-style `Args`/`Returns`/`Attributes`/`Raises`). |
 | **Secret Scanning** | `pre-commit` + `betterleaks` | Blocks API keys, private keys, and sensitive files before every commit. |

@@ -133,6 +133,7 @@ def _sample_heterogeneous_env() -> dict[str, str]:
         "MATCHING_AGENT_LLM_API_KEY": "match-token-2222",
         "MATCHING_AGENT_LLM_MODEL": "gpt-4o-mini",
         "MATCHING_AGENT_LLM_TEMPERATURE": "0.1",
+        "PROFILE_AGENT_LLM_MODEL": "gemma4:e4b",
         "APPLICATION_AGENT_LLM_BASE_URL": "https://api.mistral.ai/v1",
         "APPLICATION_AGENT_LLM_API_KEY": "mistral-token-3333",
         "APPLICATION_AGENT_LLM_MODEL": "mistral-large-latest",
@@ -155,6 +156,9 @@ def test_agent_llm_settings_from_env_inheritance_and_validation() -> None:
     assert resolved.for_role("agent_cv") == resolved.default
     assert resolved.has_custom_override("agent_cv") is False
 
+    assert resolved.for_role("agent_profile").model == "gemma4:e4b"
+    assert resolved.for_role("agent_profile").base_url == "http://localhost:11434/v1"
+    assert resolved.has_custom_override("agent_profile") is False
     assert resolved.for_role("agent_matching").model == "gpt-4o-mini"
     assert resolved.for_role("agent_application").model == "mistral-large-latest"
 
@@ -180,10 +184,15 @@ def test_agent_llm_settings_from_env_inheritance_and_validation() -> None:
         AgentLLMSettings.from_env({"CV_AGENT_LLM_BASE_URL": "ftp://bad-scheme"})
 
 
-def test_multi_agent_orchestrator_wires_heterogeneous_models_and_keys() -> None:
+def test_multi_agent_orchestrator_wires_heterogeneous_models_and_keys(
+    tmp_path: Path,
+) -> None:
     """MultiAgentOrchestrator should instantiate per-role clients and ChatOpenAIs."""
     agent_settings = AgentLLMSettings.from_env(_sample_heterogeneous_env())
-    orchestrator = MultiAgentOrchestrator(agent_llm_settings=agent_settings)
+    orchestrator = MultiAgentOrchestrator(
+        agent_llm_settings=agent_settings,
+        profile_cache_dir=tmp_path,
+    )
 
     scoping_client = orchestrator.llm_clients_by_role["scoping_agent"]
     assert isinstance(scoping_client, LangChainOpenAIClient)
@@ -195,6 +204,11 @@ def test_multi_agent_orchestrator_wires_heterogeneous_models_and_keys() -> None:
     assert matching_chat.model_name == "gpt-4o-mini"
     assert matching_chat.openai_api_base == "https://api.openai.com/v1"
     assert matching_chat.openai_api_key.get_secret_value() == "match-token-2222"
+
+    profile_chat = orchestrator.chat_models_by_role["agent_profile"]
+    assert isinstance(profile_chat, ChatOpenAI)
+    assert profile_chat.model_name == "gemma4:e4b"
+    assert profile_chat.openai_api_base == "http://localhost:11434/v1"
 
     cv_chat = orchestrator.chat_models_by_role["agent_cv"]
     assert isinstance(cv_chat, ChatOpenAI)
@@ -236,6 +250,7 @@ def test_build_agent_tools_routes_to_per_role_clients_and_masks_keys(
         "scoping_agent": _RoleTaggedFakeLLM("scoping"),
         "agent_discovery": _RoleTaggedFakeLLM("discovery"),
         "agent_matching": _RoleTaggedFakeLLM("matching"),
+        "agent_profile": _RoleTaggedFakeLLM("profile"),
         "agent_cv": _RoleTaggedFakeLLM("cv"),
         "agent_application": _RoleTaggedFakeLLM("application"),
     }
@@ -259,7 +274,8 @@ def test_build_agent_tools_routes_to_per_role_clients_and_masks_keys(
     assert clients["scoping_agent"].calls == 0
 
     tools["import_cv_profile"].invoke({"pdf_path": "fake.pdf"})
-    assert clients["agent_cv"].calls == 1
+    assert clients["agent_profile"].calls == 1
+    assert clients["agent_cv"].calls == 0
     assert clients["agent_matching"].calls == 0
 
     tools["analyze_skill_gaps"].invoke(
@@ -269,7 +285,8 @@ def test_build_agent_tools_routes_to_per_role_clients_and_masks_keys(
             "limit": 1,
         }
     )
-    assert clients["agent_cv"].calls == 2
+    assert clients["agent_cv"].calls == 1
+    assert clients["agent_profile"].calls == 1
 
     tools["match_and_rank_jobs"].invoke(
         {
@@ -280,13 +297,32 @@ def test_build_agent_tools_routes_to_per_role_clients_and_masks_keys(
     )
     assert clients["agent_matching"].calls == 1
 
+    tools["match_and_rank_jobs"].invoke(
+        {
+            "cv_path": "fake.pdf",
+            "jobs_path": str(REPO_ROOT / "examples" / "sample_jobs.json"),
+            "limit": 1,
+        }
+    )
+    assert clients["agent_profile"].calls == 2
+    assert clients["agent_matching"].calls == 2
+
     tools["compare_cv_to_offer"].invoke(
         {
             "profile_path": str(REPO_ROOT / "examples" / "candidate_profile.json"),
             "offer_text": "Seeking Python and LangGraph engineer.",
         }
     )
-    assert clients["agent_matching"].calls == 2
+    assert clients["agent_matching"].calls == 3
+
+    tools["compare_cv_to_offer"].invoke(
+        {
+            "cv_path": "fake.pdf",
+            "offer_text": "Seeking Python and LangGraph engineer.",
+        }
+    )
+    assert clients["agent_profile"].calls == 3
+    assert clients["agent_matching"].calls == 4
 
     tools["draft_application"].invoke(
         {
@@ -345,3 +381,137 @@ def test_cli_config_and_agents_display_per_agent_routing_and_mask_secrets(
 
     for raw_secret in ("groq-token-1111", "match-token-2222", "mistral-token-3333"):
         assert raw_secret not in output
+
+
+def test_cli_cv_parsing_always_routes_through_agent_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """All CLI subcommands parsing --cv PDFs must use PROFILE_AGENT_LLM settings."""
+    from job_match_agent.cv_parser import CVProfileParser
+
+    env = {
+        "LLM_BASE_URL": "http://localhost:11434/v1",
+        "LLM_API_KEY": "ollama",
+        "LLM_MODEL": "global-model",
+        "PROFILE_AGENT_LLM_BASE_URL": "http://localhost:11434/v1",
+        "PROFILE_AGENT_LLM_API_KEY": "ollama",
+        "PROFILE_AGENT_LLM_MODEL": "local-rgpd-profile-model",
+        "MATCHING_AGENT_LLM_BASE_URL": "https://api.openai.com/v1",
+        "MATCHING_AGENT_LLM_API_KEY": "match-secret",
+        "MATCHING_AGENT_LLM_MODEL": "cloud-matching-model",
+        "CV_AGENT_LLM_BASE_URL": "https://api.openai.com/v1",
+        "CV_AGENT_LLM_API_KEY": "cv-secret",
+        "CV_AGENT_LLM_MODEL": "cloud-cv-model",
+        "APPLICATION_AGENT_LLM_BASE_URL": "https://api.mistral.ai/v1",
+        "APPLICATION_AGENT_LLM_API_KEY": "app-secret",
+        "APPLICATION_AGENT_LLM_MODEL": "cloud-app-model",
+    }
+    for key, val in env.items():
+        monkeypatch.setenv(key, val)
+
+    monkeypatch.setattr(
+        PdfTextExtractor,
+        "extract_text",
+        lambda self, path: "Samira — AI Engineer seeking CDI in Paris.",
+    )
+
+    parser_models: list[str] = []
+    original_init = CVProfileParser.__init__
+
+    def _spy_init(self: CVProfileParser, llm_client: object, **kwargs: object) -> None:
+        settings = getattr(llm_client, "settings", None)
+        if settings is not None:
+            parser_models.append(settings.model)
+        original_init(self, llm_client, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(CVProfileParser, "__init__", _spy_init)
+    monkeypatch.setattr(
+        LangChainOpenAIClient,
+        "complete_json",
+        lambda self, system_prompt, user_prompt: _RoleTaggedFakeLLM(
+            self.settings.model
+        ).complete_json(system_prompt, user_prompt),
+    )
+
+    fake_pdf = tmp_path / "cv.pdf"
+    fake_pdf.write_bytes(b"%PDF-1.4 fake")
+    out_profile = tmp_path / "profile.json"
+    jobs_path = str(REPO_ROOT / "examples" / "sample_jobs.json")
+
+    cli = JobAgentCLI(console=Console(record=True))
+    commands = [
+        ["import-cv", "--pdf", str(fake_pdf), "--output", str(out_profile)],
+        ["match", "--cv", str(fake_pdf), "--jobs", jobs_path, "--limit", "1"],
+        [
+            "compare",
+            "--cv",
+            str(fake_pdf),
+            "--offer-text",
+            "Seeking Python and LangGraph engineer at NovaFlow AI.",
+            "--offer-company",
+            "NovaFlow AI",
+        ],
+        [
+            "draft",
+            "--cv",
+            str(fake_pdf),
+            "--offer-text",
+            "Seeking Python and LangGraph engineer at NovaFlow AI.",
+            "--offer-company",
+            "NovaFlow AI",
+        ],
+        [
+            "improve-cv",
+            "--cv",
+            str(fake_pdf),
+            "--jobs",
+            jobs_path,
+            "--limit",
+            "1",
+        ],
+    ]
+    for argv in commands:
+        assert cli.run(argv) == 0
+
+    assert len(parser_models) == len(commands)
+    assert all(model == "local-rgpd-profile-model" for model in parser_models)
+
+
+def test_cli_live_log_redacts_api_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """_redact_cli_args and LIVE_LOG_PATH must mask API keys and keep ollama."""
+    import job_match_agent.cli as cli_module
+
+    assert cli_module._redact_cli_args(["config", "--api-key", "sk-secret-12345"]) == [
+        "config",
+        "--api-key",
+        "sk-***",
+    ]
+    assert cli_module._redact_cli_args(["config", "--api-key=sk-secret-12345"]) == [
+        "config",
+        "--api-key=sk-***",
+    ]
+    assert cli_module._redact_cli_args(["config", "--api-key", "abcd"]) == [
+        "config",
+        "--api-key",
+        "***",
+    ]
+    assert cli_module._redact_cli_args(["config", "--api-key", "ollama"]) == [
+        "config",
+        "--api-key",
+        "ollama",
+    ]
+
+    log_file = tmp_path / "live.log"
+    monkeypatch.setattr(cli_module, "LIVE_LOG_PATH", log_file)
+    cli = JobAgentCLI()
+    assert cli.run(["config", "--api-key", "sk-secret-12345"]) == 0
+    assert cli.run(["config", "--api-key=sk-other-98765"]) == 0
+    log_text = log_file.read_text(encoding="utf-8")
+    assert "sk-secret-12345" not in log_text
+    assert "sk-other-98765" not in log_text
+    assert "--api-key sk-***" in log_text
+    assert "--api-key=sk-***" in log_text

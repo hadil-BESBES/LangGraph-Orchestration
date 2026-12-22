@@ -1,4 +1,4 @@
-"""Offline unit tests for scoping + 4 specialized executor multi-agent graph."""
+"""Offline unit tests for scoping + 5 specialized executor multi-agent graph."""
 
 from __future__ import annotations
 
@@ -60,12 +60,12 @@ class _FakeToolBackendLLM:
         )
 
 
-def test_agent_specs_cover_all_nine_tools_with_zero_overlap() -> None:
-    """Option 1 specs should split 9 tools cleanly (3/2/3/1) with 0 for scoping."""
+def test_agent_specs_cover_all_eleven_tools_with_zero_overlap() -> None:
+    """Agent specs should split 11 tools cleanly (3/2/3/2/1) with 0 for scoping."""
     assert SCOPING_AGENT_SPEC.role == "scoping_agent"
     assert SCOPING_AGENT_SPEC.allowed_tools == ()
-    assert len(EXECUTOR_AGENT_SPECS) == 4
-    assert len(ALL_AGENT_SPECS) == 5
+    assert len(EXECUTOR_AGENT_SPECS) == 5
+    assert len(ALL_AGENT_SPECS) == 6
 
     expected_split = {
         "agent_discovery": (
@@ -74,7 +74,15 @@ def test_agent_specs_cover_all_nine_tools_with_zero_overlap() -> None:
             "research_company",
         ),
         "agent_matching": ("match_and_rank_jobs", "compare_cv_to_offer"),
-        "agent_cv": ("import_cv_profile", "check_cv_ats", "analyze_skill_gaps"),
+        "agent_profile": (
+            "import_cv_profile",
+            "get_candidate_profile",
+            "update_candidate_profile",
+        ),
+        "agent_cv": (
+            "check_cv_ats",
+            "analyze_skill_gaps",
+        ),
         "agent_application": ("draft_application",),
     }
 
@@ -84,11 +92,13 @@ def test_agent_specs_cover_all_nine_tools_with_zero_overlap() -> None:
         assert spec.allowed_tools == expected_tools
         seen_tools.extend(spec.allowed_tools)
 
-    assert len(seen_tools) == len(set(seen_tools)) == 9
+    assert len(seen_tools) == len(set(seen_tools)) == 11
     assert set(seen_tools) == {d.name for d in TOOL_CATALOG}
 
 
-def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping() -> None:
+def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping(
+    tmp_path: Path,
+) -> None:
     """ScopedExecutorAgent should bind only allowed tools and reject misconfig."""
     all_tools = build_agent_tools(
         llm_client=_FakeToolBackendLLM(),
@@ -114,6 +124,7 @@ def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping() -> None
         settings=LLMSettings(),
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
+        profile_cache_dir=tmp_path,
     )
     for role, executor in orchestrator.executors.items():
         assert executor.tool_names == AGENT_SPECS_BY_ROLE[role].allowed_tools
@@ -169,7 +180,9 @@ def test_scoping_router_retries_and_falls_back_to_clarify() -> None:
     assert "clarify" in fallback.reply.lower()
 
 
-def test_multi_agent_direct_reply_and_clarify_skip_executors() -> None:
+def test_multi_agent_direct_reply_and_clarify_skip_executors(
+    tmp_path: Path,
+) -> None:
     """Greetings and clarifications should end at scoping_agent with 0 tools."""
     scoping_llm = _ScriptedScopingLLM(
         [
@@ -197,6 +210,7 @@ def test_multi_agent_direct_reply_and_clarify_skip_executors() -> None:
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
         scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
     )
 
     turn1 = orchestrator.chat("Hello!", thread_id="t-direct")
@@ -309,6 +323,7 @@ def test_multi_agent_single_executor_discovery_and_cv_routing(
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
         scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
     )
 
     disc_turn = orchestrator.chat("Find local Python jobs", thread_id="single-1")
@@ -327,7 +342,6 @@ def test_multi_agent_single_executor_discovery_and_cv_routing(
         "research_company",
     ]
     assert bound_tools_seen[-1] == [
-        "import_cv_profile",
         "check_cv_ats",
         "analyze_skill_gaps",
     ]
@@ -437,6 +451,7 @@ def test_multi_agent_sequential_multi_step_and_memory(tmp_path: Path) -> None:
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
         scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
     )
 
     turn1 = orchestrator.chat("Audit my CV and find jobs", thread_id="multi-1")
@@ -456,6 +471,7 @@ def test_multi_agent_sequential_multi_step_and_memory(tmp_path: Path) -> None:
 
 def test_mermaid_topology_and_cli_agents_graph_chat(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Mermaid graph and CLI agents/graph/chat commands should work end-to-end."""
     fake_chat_model = MagicMock()
@@ -485,6 +501,7 @@ def test_mermaid_topology_and_cli_agents_graph_chat(
         "scoping_agent",
         "agent_discovery",
         "agent_matching",
+        "agent_profile",
         "agent_cv",
         "agent_application",
     ):
@@ -497,6 +514,7 @@ def test_mermaid_topology_and_cli_agents_graph_chat(
         "dispatch_task",
         "agent_discovery",
         "agent_matching",
+        "agent_profile",
         "agent_cv",
         "agent_application",
         "synthesize_response",
@@ -507,16 +525,1023 @@ def test_mermaid_topology_and_cli_agents_graph_chat(
     monkeypatch.setattr(cli, "_read_chat_input", lambda: next(inputs))
     assert cli.run(["chat", "--thread-id", "cli-ma-1"]) == 0
     chat_out = console.export_text()
-    assert "Hello! How can I help you today? I can help you with:" in chat_out
-    for expected_line in (
-        "Job Discovery:",
-        "Job Matching:",
-        "Match and rank fetched job offers against your profile",
-        "Match and score a proposed external job offer against your profile",
-        "CV & ATS Analysis:",
-        "Application Drafting:",
-        "Where do you want to start?",
-    ):
-        assert expected_line in chat_out
+    assert "Let's start by providing the path to your PDF CV file" in chat_out
+    assert "CandidateProfile" in chat_out
     assert "Route: direct_reply | Agents: scoping_agent | Tools: none" in chat_out
     assert "Hello from the scoping agent!" in chat_out
+
+    orchestrator = MultiAgentOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_FakeCLIScopingLLM(),
+        chat_model=fake_chat_model,
+        profile_cache_dir=tmp_path,
+    )
+    menu = orchestrator.build_actions_menu()
+    assert menu.startswith("Job Discovery:")
+    assert "Your CandidateProfile is ready!" not in menu
+    for expected_line in (
+        "Job Discovery:",
+        "Browse live job offers across the 5 free boards",
+        "Job Matching:",
+        "Match & score job offers against your profile",
+        "Candidate Profile:",
+        "View your current CandidateProfile anytime",
+        "Update your CandidateProfile details",
+        "CV & ATS Analysis:",
+        "Application Drafting:",
+    ):
+        assert expected_line in menu
+    assert "Parse your CV PDF into a validated CandidateProfile" not in menu
+
+
+def test_multi_agent_cv_onboarding_edit_confirm_and_view_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """CV onboarding should auto-save, support edits, confirm, and view anytime."""
+    from job_match_agent.cv_parser import PdfTextExtractor
+
+    monkeypatch.setattr(
+        PdfTextExtractor,
+        "extract_text",
+        lambda self, path: "Hadil Besbes - AI Engineer - Recherche CDI a Paris",
+    )
+
+    class _CVToolBackendLLM:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            del user_prompt
+            if "resume parser" in system_prompt:
+                return json.dumps(
+                    {
+                        "name": "Hadil Besbes",
+                        "title": "AI Engineer",
+                        "target_roles": ["AI Engineer", "Backend Developer"],
+                        "experience_level": "Junior",
+                        "years_experience": 2,
+                        "skills": ["Python", "LangGraph", "FastAPI"],
+                        "keywords": ["Python", "AI Engineer"],
+                        "domains": ["AI"],
+                        "contract_types": ["CDI"],
+                        "preferred_locations": ["Paris"],
+                        "mobility": "Île-de-France",
+                        "work_modes": ["Hybrid"],
+                        "languages": ["French", "English"],
+                        "summary": "AI engineer building LangGraph systems.",
+                    }
+                )
+            return json.dumps({})
+
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_profile",
+                            "instruction": "Parse cv.pdf into CandidateProfile.",
+                        }
+                    ],
+                    "reasoning": "User provided PDF CV path.",
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_profile",
+                            "instruction": "Update profile to Senior and PhD.",
+                        }
+                    ],
+                    "reasoning": "User requested profile edit.",
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "direct_reply",
+                    "reply": "Great, your profile is confirmed!",
+                    "tasks": [],
+                    "reasoning": "User confirmed profile.",
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_profile",
+                            "instruction": "Display active CandidateProfile.",
+                        }
+                    ],
+                    "reasoning": "User asked to view profile.",
+                }
+            ),
+        ]
+    )
+
+    saved_profile_path = tmp_path / "profile_onboard-1.local.json"
+    call_step = 0
+    seen_contexts: list[str] = []
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        del tools
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            nonlocal call_step
+            last = messages[-1]
+            if isinstance(last, HumanMessage):
+                seen_contexts.append(str(last.content))
+            if getattr(last, "type", "") == "tool":
+                return AIMessage(content="Profile tool executed.")
+            call_step += 1
+            if call_step == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "import_cv_profile",
+                            "args": {"pdf_path": "fake_cv.pdf"},
+                            "id": "call_import_1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            if call_step == 2:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "update_candidate_profile",
+                            "args": {
+                                "profile_path": str(saved_profile_path),
+                                "experience_level": "Senior",
+                                "years_experience": 4,
+                                "contract_types": "CDI, PhD",
+                            },
+                            "id": "call_update_1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_candidate_profile",
+                        "args": {"profile_path": str(saved_profile_path)},
+                        "id": "call_get_1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    orchestrator = MultiAgentOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_CVToolBackendLLM(),
+        chat_model=fake_chat_model,
+        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
+    )
+
+    turn1 = orchestrator.chat("fake_cv.pdf", thread_id="onboard-1")
+    assert turn1.agents_invoked == ["agent_profile"]
+    assert turn1.tool_calls_made == ["import_cv_profile"]
+    assert saved_profile_path.is_file()
+    assert "CandidateProfile Highlights:" in turn1.reply
+    assert "Full Name: Hadil Besbes" in turn1.reply
+    assert "Target Roles: AI Engineer, Backend Developer" in turn1.reply
+    assert "Mobility: Île-de-France" in turn1.reply
+    assert 'reply "confirm"' in turn1.reply
+
+    turn2 = orchestrator.chat(
+        "Change seniority to Senior, 4 years, CDI or PhD",
+        thread_id="onboard-1",
+    )
+    assert turn2.agents_invoked == ["agent_profile"]
+    assert turn2.tool_calls_made == ["update_candidate_profile"]
+    assert str(saved_profile_path) in scoping_llm.prompts[1]
+    assert str(saved_profile_path) in seen_contexts[1]
+    assert "Seniority Level: Senior" in turn2.reply
+    assert "Years of Experience: 4" in turn2.reply
+    assert "CDI, PhD" in turn2.reply
+    assert "Updated!" in turn2.reply
+
+    turn3 = orchestrator.chat("confirm", thread_id="onboard-1")
+    assert turn3.action == "direct_reply"
+    assert (
+        "Change confirmed. I have updated your profile with the latest "
+        "details. How can I help you next?\n"
+        "Would you like to search for jobs, or perhaps refine your CV?"
+    ) in turn3.reply
+    assert "Your CandidateProfile is ready!" not in turn3.reply
+    assert "View your current CandidateProfile anytime" in turn3.reply
+
+    turn4 = orchestrator.chat("show my profile", thread_id="onboard-1")
+    assert turn4.agents_invoked == ["agent_profile"]
+    assert turn4.tool_calls_made == ["get_candidate_profile"]
+    assert "CandidateProfile Highlights:" in turn4.reply
+    assert "Seniority Level: Senior" in turn4.reply
+    assert "How can I help you next?" not in turn4.reply
+
+
+def test_multi_agent_chains_fetched_offers_to_matching_and_hides_cv_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Fetched offers should persist to session state and skip CV PDF re-parsing."""
+    from job_match_agent.cv_parser import PdfTextExtractor
+
+    monkeypatch.setattr(
+        PdfTextExtractor,
+        "extract_text",
+        lambda self, path: "Samira Benali - AI Engineer - CDI Paris",
+    )
+
+    class _ChainBackendLLM:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            if "resume parser" in system_prompt:
+                return json.dumps(
+                    {
+                        "name": "Samira Benali",
+                        "title": "AI Engineer",
+                        "target_roles": ["AI Engineer"],
+                        "experience_level": "Junior",
+                        "years_experience": 2,
+                        "skills": ["Python", "LangGraph"],
+                        "keywords": ["Python", "CDI"],
+                        "domains": ["AI"],
+                        "contract_types": ["CDI"],
+                        "preferred_locations": ["Paris"],
+                        "work_modes": ["Hybrid"],
+                        "languages": ["English"],
+                        "summary": "AI engineer.",
+                    }
+                )
+            return json.dumps(
+                {
+                    "score": 91,
+                    "matching_skills": ["Python"],
+                    "missing_skills": [],
+                    "criteria_alignment": "Strong fit.",
+                    "tailored_pitch": "Ready to contribute with Python and LangGraph.",
+                }
+            )
+
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_profile",
+                            "instruction": "Import fake_cv.pdf.",
+                        }
+                    ],
+                    "reasoning": "Onboarding.",
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_discovery",
+                            "instruction": "Browse local offers.",
+                        }
+                    ],
+                    "reasoning": "Discovery.",
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_matching",
+                            "instruction": "Score those fetched offers.",
+                        }
+                    ],
+                    "reasoning": "Matching.",
+                }
+            ),
+        ]
+    )
+
+    offers_cache_path = tmp_path / "offers_chain-1.local.json"
+    profile_cache_path = tmp_path / "profile_chain-1.local.json"
+    seen_contexts: dict[str, str] = {}
+    step = 0
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        tool_names = [t.name for t in tools]
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            nonlocal step
+            last = messages[-1]
+            if isinstance(last, HumanMessage):
+                if "import_cv_profile" in tool_names:
+                    seen_contexts["profile"] = str(last.content)
+                elif "search_job_offers" in tool_names:
+                    seen_contexts["discovery"] = str(last.content)
+                elif "match_and_rank_jobs" in tool_names:
+                    seen_contexts["matching"] = str(last.content)
+            if getattr(last, "type", "") == "tool":
+                return AIMessage(content="Step executed cleanly.")
+            step += 1
+            if step == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "import_cv_profile",
+                            "args": {"pdf_path": "fake_cv.pdf"},
+                            "id": "call_imp",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            if step == 2:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_job_offers",
+                            "args": {
+                                "live": False,
+                                "jobs_path": str(
+                                    REPO_ROOT / "examples" / "sample_jobs.json"
+                                ),
+                                "profile_path": str(profile_cache_path),
+                                "limit": 2,
+                            },
+                            "id": "call_srch",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "match_and_rank_jobs",
+                        "args": {
+                            "live": False,
+                            "jobs_path": str(offers_cache_path),
+                            "profile_path": str(profile_cache_path),
+                            "limit": 2,
+                        },
+                        "id": "call_mtch",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    orchestrator = MultiAgentOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_ChainBackendLLM(),
+        chat_model=fake_chat_model,
+        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
+    )
+
+    orchestrator.chat("fake_cv.pdf", thread_id="chain-1")
+    disc_turn = orchestrator.chat("search local offers", thread_id="chain-1")
+    assert disc_turn.tool_calls_made == ["search_job_offers"]
+    assert offers_cache_path.is_file()
+    cached_offers = json.loads(offers_cache_path.read_text(encoding="utf-8"))
+    assert len(cached_offers) == 2
+
+    # Once active_profile_path exists, discovery and matching must NOT receive cv_path.
+    assert "Active CV PDF:" not in seen_contexts["discovery"]
+    assert str(profile_cache_path) in seen_contexts["discovery"]
+
+    match_turn = orchestrator.chat("score them", thread_id="chain-1")
+    assert match_turn.tool_calls_made == ["match_and_rank_jobs"]
+    assert str(offers_cache_path) in scoping_llm.prompts[2]
+    assert str(offers_cache_path) in seen_contexts["matching"]
+    assert str(profile_cache_path) in seen_contexts["matching"]
+    assert "Active CV PDF:" not in seen_contexts["matching"]
+
+
+def test_executor_receives_multiline_offer_and_recovers_from_tool_value_error(
+    tmp_path: Path,
+) -> None:
+    """Executors should get full verbatim user input and survive ToolNode errors."""
+    multiline_offer = (
+        "match and score this offer with my profile:\n"
+        "Assistant Ressources Humaines - H/F\n"
+        "Paris 13e - Inserm\n"
+        "Maitrise d'Excel et gestion administrative."
+    )
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_matching",
+                            "instruction": "Compare the user's pasted offer.",
+                        }
+                    ],
+                    "reasoning": "Single-offer comparison.",
+                }
+            ),
+        ]
+    )
+
+    seen_prompts: list[str] = []
+    tool_error_seen = False
+    attempt = 0
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        del tools
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            nonlocal attempt, tool_error_seen
+            last = messages[-1]
+            if isinstance(last, HumanMessage):
+                seen_prompts.append(str(last.content))
+            if getattr(last, "type", "") == "tool":
+                if "Provide at least one of offer_url" in str(last.content):
+                    tool_error_seen = True
+                    return AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "compare_cv_to_offer",
+                                "args": {
+                                    "profile_path": str(
+                                        REPO_ROOT
+                                        / "examples"
+                                        / "candidate_profile.json"
+                                    ),
+                                    "offer_text": multiline_offer,
+                                },
+                                "id": "call_cmp_retry",
+                                "type": "tool_call",
+                            }
+                        ],
+                    )
+                return AIMessage(content="Scored pasted offer successfully.")
+            attempt += 1
+            if attempt == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "compare_cv_to_offer",
+                            "args": {
+                                "profile_path": str(
+                                    REPO_ROOT / "examples" / "candidate_profile.json"
+                                ),
+                            },
+                            "id": "call_cmp_bad",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            return AIMessage(content="Done.")
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    orchestrator = MultiAgentOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_FakeToolBackendLLM(),
+        chat_model=fake_chat_model,
+        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
+    )
+
+    turn = orchestrator.chat(multiline_offer, thread_id="paste-recover-1")
+    assert tool_error_seen is True
+    assert "Original user message:" in seen_prompts[0]
+    assert "Assistant Ressources Humaines - H/F" in seen_prompts[0]
+    assert "Paris 13e - Inserm" in seen_prompts[0]
+    assert "Scored pasted offer successfully." in turn.reply
+
+
+def test_cli_chat_survives_blank_lines_and_turn_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Interactive chat should ignore blank lines and survive orchestrator errors."""
+    console = Console(record=True)
+    cli = JobAgentCLI(
+        llm_client=_FakeToolBackendLLM(),
+        console=console,
+        chat_model=MagicMock(),
+    )
+
+    call_count = 0
+
+    def _flaky_chat(
+        self: MultiAgentOrchestrator, message: str, thread_id: str = "default"
+    ) -> Any:
+        nonlocal call_count
+        del self, thread_id
+        call_count += 1
+        if call_count == 1:
+            raise ValueError(
+                "Provide at least one of offer_url, offer_file, or offer_text."
+            )
+        from job_match_agent.models import MultiAgentTurnResult
+
+        return MultiAgentTurnResult(
+            action="direct_reply",
+            reply=f"Recovered on: {message}",
+            thread_id="resilient-1",
+        )
+
+    monkeypatch.setattr(MultiAgentOrchestrator, "chat", _flaky_chat)
+    inputs = iter(["", "bad offer", "hello again", "exit"])
+    monkeypatch.setattr(cli, "_read_chat_input", lambda: next(inputs))
+
+    assert cli.run(["chat", "--thread-id", "resilient-1"]) == 0
+    rendered = console.export_text()
+    assert "Provide at least one of offer_url" in rendered
+    assert "Recovered on: hello again" in rendered
+    assert call_count == 2
+
+
+def test_clean_pasted_chat_text_strips_rich_panel_borders() -> None:
+    """Copied Rich panel borders should be stripped without cutting off offer lines."""
+    from job_match_agent.cli import _clean_pasted_chat_text
+
+    boxed = (
+        "╭──────────────────────────────────────────────╮\n"
+        "Analyze skill gaps with this offer : "
+        "1.  **Machine Learning Engineer | Practice IA**  │\n"
+        "│     *   **Company:** MARGO                     │\n"
+        "│     *   **Contract Type:** Permanent contract  │\n"
+        "│     *   **Location:** Paris                    │\n"
+        "│     *   **Key Focus:** Industrialization and   │\n"
+        "│ Kubernetes, FastAPI).                          │\n"
+        "╰──────────────────────────────────────────────╯\n"
+    )
+    cleaned = _clean_pasted_chat_text(boxed)
+    assert "╭" not in cleaned
+    assert "╰" not in cleaned
+    assert "│" not in cleaned
+    assert "Machine Learning Engineer | Practice IA" in cleaned
+    assert "**Company:** MARGO" in cleaned
+    assert "Kubernetes, FastAPI)." in cleaned
+
+
+def test_read_chat_input_captures_full_tty_multiline_paste(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TTY reader should keep readline line 1, drain chunks, and wait for tail."""
+    import builtins
+    import os
+    import select
+    import sys
+
+    from rich.console import Console
+
+    line_1 = (
+        "Analyze skill gaps with this offer : "
+        "1.  **Machine Learning Engineer | Practice IA**  │"
+    )
+    burst_no_newline = (
+        "│     *   **Company:** MARGO                     │\n"
+        "│     *   **Contract Type:** Permanent contract  │\n"
+        "│     *   **Location:** Paris                    │\n"
+        "│     *   **Key Focus:** MLOps, Docker,          │"
+    ).encode()
+    trailing_line = "│ Kubernetes, FastAPI).                          │\n".encode()
+
+    select_calls = iter([([0], [], []), ([], [], []), ([], [], [])])
+    read_calls = iter([burst_no_newline, trailing_line])
+    monkeypatch.setattr(builtins, "input", lambda prompt="": line_1)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "fileno", lambda: 0)
+    monkeypatch.setattr(select, "select", lambda r, w, x, t: next(select_calls))
+    monkeypatch.setattr(os, "read", lambda fd, n: next(read_calls))
+
+    console = Console(record=True)
+    cli = JobAgentCLI(llm_client=_FakeToolBackendLLM(), console=console)
+    captured = cli._read_chat_input()
+
+    assert "Machine Learning Engineer | Practice IA" in captured
+    assert "MARGO" in captured
+    assert "Kubernetes, FastAPI)." in captured
+    assert "│" not in captured
+
+
+def test_multi_agent_draft_application_renders_full_bundle_and_auto_saves(
+    tmp_path: Path,
+) -> None:
+    """draft_application should render the full bundle and auto-save Markdown."""
+
+    class _DraftBackendLLM:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            del system_prompt, user_prompt
+            return json.dumps(
+                {
+                    "subject_line": "Application for Architecte Data & IA at 5 Degres",
+                    "cover_letter": (
+                        "Dear 5 Degres Toulouse team, I am excited to apply for "
+                        "the Architecte Data & IA role. My background in Python, "
+                        "RAG, and LLM architectures aligns with your Product Data "
+                        "practice and client transformation roadmap."
+                    ),
+                    "recruiter_email": (
+                        "Hello, I am reaching out regarding the Architecte Data & "
+                        "IA position at 5 Degres Toulouse. I would love to discuss "
+                        "how my experience in RAG, knowledge bases, and Python "
+                        "can support your clients."
+                    ),
+                    "linkedin_message": (
+                        "Hi! I just applied for the Architecte Data & IA role at "
+                        "5 Degres Toulouse and would be glad to connect about your "
+                        "Product Data practice."
+                    ),
+                    "key_talking_points": [
+                        "Hands-on RAG and LLM architecture delivery",
+                        "Structured roadmap framing for client projects",
+                    ],
+                }
+            )
+
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_application",
+                            "instruction": "Draft application for 5 Degres.",
+                        }
+                    ],
+                    "reasoning": "Application drafting.",
+                }
+            ),
+        ]
+    )
+
+    step = 0
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        del tools
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            nonlocal step
+            last = messages[-1]
+            if getattr(last, "type", "") == "tool":
+                # Simulate an LLM that only summarizes that drafting succeeded.
+                return AIMessage(content="Draft ready for review.")
+            step += 1
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "draft_application",
+                        "args": {
+                            "profile_path": str(
+                                REPO_ROOT / "examples" / "candidate_profile.json"
+                            ),
+                            "offer_text": "Architecte Data & IA at 5 Degres Toulouse.",
+                            "offer_title": "Architecte Data & IA",
+                            "offer_company": "5 Degres Toulouse",
+                        },
+                        "id": "call_draft_1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    orchestrator = MultiAgentOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_DraftBackendLLM(),
+        chat_model=fake_chat_model,
+        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
+    )
+
+    turn = orchestrator.chat("Draft cover letter and email", thread_id="app-1")
+    draft_path = tmp_path / "draft_app-1.md"
+    assert draft_path.is_file()
+    assert "## Subject Line" in turn.reply
+    assert "## Key Talking Points" in turn.reply
+    assert "## Cover Letter" in turn.reply
+    assert "## Recruiter Email" in turn.reply
+    assert "## LinkedIn Message" in turn.reply
+    assert "Dear 5 Degres Toulouse team" in turn.reply
+    assert f"Saved draft to: {draft_path}" in turn.reply
+
+
+def test_read_chat_input_paste_mode_and_eof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explicit /paste and triple-quote modes should collect lines; EOF exits."""
+    import builtins
+    import sys
+
+    from rich.console import Console
+
+    console = Console(record=True)
+    cli = JobAgentCLI(llm_client=_FakeToolBackendLLM(), console=console)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+
+    paste_lines = iter(["/paste", "│ Line 1 │", "│ Line 2 │", "END"])
+    monkeypatch.setattr(builtins, "input", lambda prompt="": next(paste_lines))
+    assert cli._read_chat_input() == "Line 1\nLine 2"
+
+    quote_lines = iter(['"""', "Offer A", "Offer B", '"""'])
+    monkeypatch.setattr(builtins, "input", lambda prompt="": next(quote_lines))
+    assert cli._read_chat_input() == "Offer A\nOffer B"
+
+    def _raise_eof(prompt: str = "") -> str:
+        raise EOFError
+
+    monkeypatch.setattr(builtins, "input", _raise_eof)
+    assert cli._read_chat_input() == "exit"
+
+
+def test_multi_agent_implicit_confirmation_on_direct_action(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Jumping straight to job search after CV import confirms the profile."""
+    from job_match_agent.cv_parser import PdfTextExtractor
+
+    monkeypatch.setattr(
+        PdfTextExtractor,
+        "extract_text",
+        lambda self, path: "Samira Benali - AI Engineer - CDI Paris",
+    )
+
+    class _ImportBackendLLM:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            del system_prompt, user_prompt
+            return json.dumps(
+                {
+                    "name": "Samira Benali",
+                    "title": "AI Engineer",
+                    "target_roles": ["AI Engineer"],
+                    "experience_level": "Junior",
+                    "years_experience": 2,
+                    "skills": ["Python", "LangGraph"],
+                    "keywords": ["Python", "CDI"],
+                    "domains": ["AI"],
+                    "contract_types": ["CDI"],
+                    "preferred_locations": ["Paris"],
+                    "work_modes": ["Hybrid"],
+                    "languages": ["English"],
+                    "summary": "AI engineer.",
+                }
+            )
+
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_profile",
+                            "instruction": "Import fake_cv.pdf.",
+                        }
+                    ],
+                    "reasoning": "Onboarding.",
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_discovery",
+                            "instruction": "Browse local offers.",
+                        }
+                    ],
+                    "reasoning": "Skip confirm and browse.",
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "direct_reply",
+                    "reply": "Ready for the next step.",
+                    "tasks": [],
+                    "reasoning": "Follow-up.",
+                }
+            ),
+        ]
+    )
+
+    step = 0
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        del tools
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            nonlocal step
+            last = messages[-1]
+            if getattr(last, "type", "") == "tool":
+                return AIMessage(content="Done.")
+            step += 1
+            if step == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "import_cv_profile",
+                            "args": {"pdf_path": "fake_cv.pdf"},
+                            "id": "call_imp_implicit",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_job_offers",
+                        "args": {
+                            "live": False,
+                            "jobs_path": str(
+                                REPO_ROOT / "examples" / "sample_jobs.json"
+                            ),
+                            "limit": 1,
+                        },
+                        "id": "call_srch_implicit",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    orchestrator = MultiAgentOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_ImportBackendLLM(),
+        chat_model=fake_chat_model,
+        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
+    )
+
+    orchestrator.chat("fake_cv.pdf", thread_id="implicit-1")
+    orchestrator.chat("search local offers", thread_id="implicit-1")
+    assert "Profile Confirmed: no" in scoping_llm.prompts[1]
+
+    orchestrator.chat("what now?", thread_id="implicit-1")
+    assert "Profile Confirmed: yes" in scoping_llm.prompts[2]
+
+
+def test_import_cv_profile_ignores_placeholder_output_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Placeholder output_path labels must not create files in cwd."""
+    from job_match_agent.cv_parser import PdfTextExtractor
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        PdfTextExtractor,
+        "extract_text",
+        lambda self, path: "Samira Benali - AI Engineer - CDI Paris",
+    )
+
+    class _ImportBackendLLM:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            del system_prompt, user_prompt
+            return json.dumps(
+                {
+                    "name": "Samira Benali",
+                    "title": "AI Engineer",
+                    "target_roles": ["AI Engineer"],
+                    "experience_level": "Junior",
+                    "years_experience": 2,
+                    "skills": ["Python", "LangGraph"],
+                    "keywords": ["Python", "CDI"],
+                    "domains": ["AI"],
+                    "contract_types": ["CDI"],
+                    "preferred_locations": ["Paris"],
+                    "work_modes": ["Hybrid"],
+                    "languages": ["English"],
+                    "summary": "AI engineer.",
+                }
+            )
+
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_profile",
+                            "instruction": "Import fake_cv.pdf.",
+                        }
+                    ],
+                    "reasoning": "Onboarding.",
+                }
+            ),
+        ]
+    )
+
+    step = 0
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        del tools
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            nonlocal step
+            last = messages[-1]
+            if getattr(last, "type", "") == "tool":
+                return AIMessage(content="Profile imported.")
+            step += 1
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "import_cv_profile",
+                        "args": {
+                            "pdf_path": "fake_cv.pdf",
+                            "output_path": "Suggested Profile Path",
+                        },
+                        "id": "call_imp_placeholder",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    cache_dir = tmp_path / "cache"
+    orchestrator = MultiAgentOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_ImportBackendLLM(),
+        chat_model=fake_chat_model,
+        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=cache_dir,
+    )
+
+    turn = orchestrator.chat("fake_cv.pdf", thread_id="safe-path-1")
+    assert turn.tool_calls_made == ["import_cv_profile"]
+    assert "Suggested Profile Path" not in scoping_llm.prompts[0]
+    assert not (tmp_path / "Suggested Profile Path").exists()
+    assert (cache_dir / "profile_safe-path-1.local.json").is_file()
+
+    tools = {
+        t.name: t
+        for t in build_agent_tools(
+            llm_client=_ImportBackendLLM(),
+            settings=LLMSettings(),
+        )
+    }
+    angle_result = tools["import_cv_profile"].invoke(
+        {"pdf_path": "fake_cv.pdf", "output_path": "<Suggested Profile Path>"}
+    )
+    assert angle_result["saved_to"] is None
+    assert not (tmp_path / "<Suggested Profile Path>").exists()

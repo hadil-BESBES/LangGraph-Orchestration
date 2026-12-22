@@ -231,3 +231,87 @@ def test_cv_profile_parser_extracts_cdi_cdd_into_contracts_and_keywords(
     rendered = console.export_text()
     assert "Contract Types" in rendered
     assert "CDI, CDD" in rendered
+
+
+def test_cv_profile_parser_french_normalization_date_fallback_and_highlights(
+    tmp_path: Path,
+) -> None:
+    """French CVs should normalize contracts/modes, estimate exp, and format cards."""
+    from datetime import date
+
+    from job_match_agent.cv_parser import (
+        _estimate_years_from_dates,
+        format_profile_highlights,
+    )
+
+    class _FrenchMinimalLLMClient:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            assert "Today's date is" in system_prompt
+            assert "target_roles" in system_prompt
+            assert "mobility" in system_prompt
+            return json.dumps(
+                {
+                    "name": "Camille Laurent",
+                    "title": "AI Engineer",
+                    "target_roles": [],
+                    "experience_level": "Mid-Level",
+                    "years_experience": 0,
+                    "skills": ["Python", "PyTorch", "SQL"],
+                    "keywords": ["Python"],
+                    "domains": ["AI"],
+                    "contract_types": ["thèse", "apprentissage"],
+                    "preferred_locations": ["Lyon"],
+                    "mobility": "National (France)",
+                    "work_modes": ["télétravail", "hybride"],
+                    "languages": ["English"],
+                    "summary": "ML engineer focused on NLP.",
+                }
+            )
+
+    fr_cv_text = (
+        "Camille Laurent Recherche CDI ou These - Mobilite France "
+        "Experience professionnelle "
+        "01/2022 - 12/2023 Ingenieur IA AlphaCorp "
+        "06/2023 - Aujourd'hui Senior ML BetaCorp "
+        "Formation 2016 - 2021 Master Informatique Universite Lyon "
+        "Competences Python PyTorch SQL"
+    )
+    pdf_path = _write_minimal_text_pdf(tmp_path / "cv_fr_dates.pdf", fr_cv_text)
+    parser = CVProfileParser(llm_client=_FrenchMinimalLLMClient())
+    profile = parser.parse_pdf(pdf_path)
+
+    assert "PhD" in profile.contract_types
+    assert "Apprenticeship" in profile.contract_types
+    assert profile.work_modes == ["Remote", "Hybrid"]
+    assert profile.target_roles == ["AI Engineer"]
+    assert "French" in profile.languages
+    assert profile.mobility == "National (France)"
+    assert profile.years_experience >= 3
+
+    # Overlapping ranges (2022-01..2023-12 and 2023-06..2026-01) -> 4 years,
+    # Education dates (2016-2021) MUST be ignored.
+    estimated = _estimate_years_from_dates(fr_cv_text, today=date(2026, 1, 1))
+    assert estimated == 4
+
+    card = format_profile_highlights(profile, saved_to="/tmp/profile.json")
+    assert "CandidateProfile Highlights:" in card
+    assert "Full Name: Camille Laurent" in card
+    assert "Target Roles: AI Engineer" in card
+    assert "Mobility: National (France)" in card
+    assert "Saved Profile: /tmp/profile.json" in card
+
+
+def test_estimate_years_from_dates_ignores_education_only_and_supports_depuis() -> None:
+    """Date fallback must return 0 without Experience and handle 'Depuis YYYY'."""
+    from datetime import date
+
+    from job_match_agent.cv_parser import _estimate_years_from_dates
+
+    education_only = "Jean Dupont Formation 2018 - 2023 Master Informatique"
+    assert _estimate_years_from_dates(education_only, today=date(2026, 1, 1)) == 0
+
+    depuis_cv = (
+        "Jean Dupont Expérience professionnelle Depuis 01/2022 Développeur IA "
+        "Formation 2017 - 2021 Master"
+    )
+    assert _estimate_years_from_dates(depuis_cv, today=date(2026, 1, 1)) == 4

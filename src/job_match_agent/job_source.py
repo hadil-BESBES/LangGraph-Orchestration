@@ -43,6 +43,7 @@ def _profile_relevance_score(offer: JobOffer, profile: CandidateProfile) -> int:
         term.strip().lower()
         for term in (
             profile.keywords
+            + profile.target_roles
             + profile.skills
             + profile.domains
             + profile.interests
