@@ -327,6 +327,7 @@ LangGraph-Orchestration/
 │   ├── skill_gap_advisor.py             # Self-critique LangGraph CV tailoring & roadmap advisor
 │   ├── company_researcher.py            # Free DuckDuckGo HTML + Instant Answer company researcher
 │   └── graph/
+│       ├── critique_loop.py             # Shared generate -> critique -> retry LangGraph runner
 │       ├── state.py                     # TypedDict states + operator.add fan-out reducers
 │       ├── nodes.py                     # Dependency-injected LangGraph nodes & EvaluationCritic
 │       ├── workflow.py                  # JobMatchOrchestrator (Send fan-out + HITL + InMemorySaver)

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING
 
-from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
@@ -18,6 +17,9 @@ from job_match_agent.models import (
     CritiqueVerdict,
     JobOffer,
 )
+
+if TYPE_CHECKING:
+    from job_match_agent.graph.critique_loop import CritiqueLoopRunner
 
 _PLACEHOLDER_TOKENS: tuple[str, ...] = (
     "[company",
@@ -31,34 +33,6 @@ _YEARS_CLAIM_RE = re.compile(
     r"\b(\d{1,2})\+?\s+years?\s+(?:of\s+)?(?:[\w\s]{0,20}\s+)?experience\b",
     re.IGNORECASE,
 )
-
-
-class DraftWorkerState(TypedDict):
-    """State schema for the application drafting and self-critique subgraph.
-
-    Attributes:
-        profile (CandidateProfile): Candidate profile grounding the draft.
-        job (JobOffer): Target job posting to apply for.
-        tone (str): Requested writing tone.
-        language (str): Target output language.
-        max_retries (int): Maximum generation attempts allowed.
-        attempt (int): Current 1-based generation attempt counter.
-        critique_feedback (str): Revision guidance from the previous attempt.
-        last_error (str): Last error message when JSON/schema validation failed.
-        result (ApplicationDraftResult | None): Latest generated draft bundle.
-        verdict (CritiqueVerdict | None): Latest quality critique verdict.
-    """
-
-    profile: CandidateProfile
-    job: JobOffer
-    tone: str
-    language: str
-    max_retries: int
-    attempt: int
-    critique_feedback: str
-    last_error: str
-    result: ApplicationDraftResult | None
-    verdict: CritiqueVerdict | None
 
 
 class DraftCritic:
@@ -200,7 +174,7 @@ class ApplicationDrafter:
         """
         self._llm_client = llm_client
         self._critic = critic or DraftCritic()
-        self._graph = self._compile_graph()
+        self._runner = self._build_runner()
 
     def build_prompts(
         self,
@@ -245,67 +219,41 @@ class ApplicationDrafter:
         )
         return system_prompt, user_prompt
 
-    def _compile_graph(self) -> Any:
-        """Compile the ``generate_draft -> critique_draft`` LangGraph subgraph.
+    def _build_runner(
+        self,
+    ) -> CritiqueLoopRunner[
+        tuple[CandidateProfile, JobOffer, str, str],
+        ApplicationDraftResult,
+    ]:
+        """Build the shared LangGraph runner for drafting and self-critique.
 
         Returns:
-            Compiled LangGraph ``StateGraph`` handling self-critique retries.
+            Compiled ``CritiqueLoopRunner`` executing draft retries.
         """
+        from job_match_agent.graph.critique_loop import (
+            CritiqueLoopRunner,
+            append_revision_feedback,
+        )
 
-        def generate_draft(state: DraftWorkerState) -> dict[str, object]:
-            """Generate an application draft and capture schema errors for retry.
-
-            Args:
-                state: Current ``DraftWorkerState`` for one drafting run.
-
-            Returns:
-                Partial state update with ``attempt``, ``result``, and error info.
-
-            Raises:
-                LLMClientError: If all retry attempts fail with schema/client errors.
-            """
-            attempt = state.get("attempt", 0) + 1
-            max_retries = max(1, state.get("max_retries", 2))
-            profile = state["profile"]
-            job = state["job"]
-            tone = state["tone"]
-            language = state["language"]
-
+        def generate_draft(
+            context: tuple[CandidateProfile, JobOffer, str, str],
+            feedback: str,
+            attempt: int,
+        ) -> ApplicationDraftResult:
+            profile, job, tone, language = context
             system_prompt, user_prompt = self.build_prompts(
                 profile,
                 job,
                 tone=tone,
                 language=language,
             )
-            feedback = state.get("critique_feedback", "").strip()
-            if feedback:
-                user_prompt = (
-                    f"{user_prompt}\n\n"
-                    f"Revision feedback from previous attempt ({attempt - 1}):\n"
-                    f"{feedback}\n"
-                    "Fix every issue above and return strictly valid JSON."
-                )
-
-            try:
-                payload = _generate_payload_with_client(
-                    self._llm_client,
-                    system_prompt,
-                    user_prompt,
-                )
-            except LLMClientError as exc:
-                if attempt >= max_retries:
-                    raise
-                return {
-                    "attempt": attempt,
-                    "result": None,
-                    "last_error": str(exc),
-                    "critique_feedback": (
-                        f"Previous attempt failed JSON/schema validation: {exc}. "
-                        "Return strictly valid JSON with all required keys."
-                    ),
-                }
-
-            result = ApplicationDraftResult(
+            user_prompt = append_revision_feedback(user_prompt, feedback, attempt)
+            payload = _generate_payload_with_client(
+                self._llm_client,
+                system_prompt,
+                user_prompt,
+            )
+            return ApplicationDraftResult(
                 job=job,
                 candidate_name=profile.name,
                 tone=tone,
@@ -317,77 +265,24 @@ class ApplicationDrafter:
                 key_talking_points=payload.key_talking_points,
                 draft_attempts=attempt,
             )
-            return {
-                "attempt": attempt,
-                "result": result,
-                "last_error": "",
-            }
 
-        def critique_draft(state: DraftWorkerState) -> dict[str, object]:
-            """Validate the latest generated draft and record critique notes.
+        def critique_draft(
+            context: tuple[CandidateProfile, JobOffer, str, str],
+            result: ApplicationDraftResult,
+        ) -> CritiqueVerdict:
+            profile, job, _, _ = context
+            return self._critic.evaluate(profile, job, result)
 
-            Args:
-                state: Current ``DraftWorkerState`` after ``generate_draft``.
-
-            Returns:
-                Partial state update with ``verdict``, updated ``result``, and
-                ``critique_feedback``.
-            """
-            result = state.get("result")
-            if result is None:
-                error_msg = state.get("last_error") or "Draft generation failed."
-                verdict = CritiqueVerdict(
-                    passed=False,
-                    issues=[error_msg],
-                    feedback=state.get("critique_feedback", error_msg),
-                )
-                return {
-                    "verdict": verdict,
-                    "critique_feedback": verdict.feedback,
-                }
-
-            verdict = self._critic.evaluate(state["profile"], state["job"], result)
-            updated_result = result.model_copy(
+        return CritiqueLoopRunner(
+            generate_node="generate_draft",
+            critique_node="critique_draft",
+            generate_fn=generate_draft,
+            critique_fn=critique_draft,
+            attach_verdict=lambda result, verdict: result.model_copy(
                 update={"critique_notes": verdict.feedback}
-            )
-            return {
-                "verdict": verdict,
-                "result": updated_result,
-                "critique_feedback": verdict.feedback,
-            }
-
-        def route_after_critique(state: DraftWorkerState) -> str:
-            """Route to retry or finish based on the critique verdict and budget.
-
-            Args:
-                state: Current ``DraftWorkerState`` after ``critique_draft``.
-
-            Returns:
-                ``"retry"`` when critique failed with remaining retries, else
-                ``"done"``.
-            """
-            verdict = state.get("verdict")
-            attempt = state.get("attempt", 1)
-            max_retries = max(1, state.get("max_retries", 2))
-            if verdict is not None and not verdict.passed and attempt < max_retries:
-                return "retry"
-            return "done"
-
-        builder = StateGraph(DraftWorkerState)
-        builder.add_node("generate_draft", generate_draft)
-        builder.add_node("critique_draft", critique_draft)
-
-        builder.add_edge(START, "generate_draft")
-        builder.add_edge("generate_draft", "critique_draft")
-        builder.add_conditional_edges(
-            "critique_draft",
-            route_after_critique,
-            {
-                "retry": "generate_draft",
-                "done": END,
-            },
+            ),
+            failure_label="Draft generation",
         )
-        return builder.compile()
 
     def draft(
         self,
@@ -413,24 +308,13 @@ class ApplicationDrafter:
         Raises:
             LLMClientError: If the drafting graph finishes without a valid result.
         """
-        final_state = self._graph.invoke(
-            {
-                "profile": profile,
-                "job": job,
-                "tone": tone,
-                "language": language,
-                "max_retries": max(1, max_retries),
-                "attempt": 0,
-                "critique_feedback": "",
-                "last_error": "",
-                "result": None,
-                "verdict": None,
-            }
+        outcome = self._runner.run(
+            (profile, job, tone, language),
+            max_retries=max_retries,
         )
-        result = final_state.get("result")
-        if result is None:
+        if outcome.result is None:
             raise LLMClientError("Application drafting produced no valid result.")
-        return result
+        return outcome.result
 
     def render_mermaid(self) -> str:
         """Render the application drafting self-critique subgraph as Mermaid.
@@ -438,4 +322,4 @@ class ApplicationDrafter:
         Returns:
             Mermaid flowchart definition string.
         """
-        return str(self._graph.get_graph().draw_mermaid())
+        return self._runner.render_mermaid()

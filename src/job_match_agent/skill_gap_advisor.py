@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING
 
-from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
@@ -18,6 +17,9 @@ from job_match_agent.models import (
     SkillGapReport,
 )
 
+if TYPE_CHECKING:
+    from job_match_agent.graph.critique_loop import CritiqueLoopRunner
+
 _PLACEHOLDER_TOKENS: tuple[str, ...] = (
     "[skill",
     "[your",
@@ -25,32 +27,6 @@ _PLACEHOLDER_TOKENS: tuple[str, ...] = (
     "todo",
     "insert here",
 )
-
-
-class GapWorkerState(TypedDict):
-    """State schema for the skill-gap analysis and self-critique subgraph.
-
-    Attributes:
-        profile (CandidateProfile): Candidate profile being evaluated.
-        jobs (list[JobOffer]): Target job postings supplying role requirements.
-        timeframe_weeks (int): Roadmap duration horizon in weeks.
-        max_retries (int): Maximum analysis attempts allowed.
-        attempt (int): Current 1-based attempt counter.
-        critique_feedback (str): Revision guidance from the previous attempt.
-        last_error (str): Last error message when JSON/schema validation failed.
-        result (SkillGapReport | None): Latest generated skill-gap report.
-        verdict (CritiqueVerdict | None): Latest self-critique verdict.
-    """
-
-    profile: CandidateProfile
-    jobs: list[JobOffer]
-    timeframe_weeks: int
-    max_retries: int
-    attempt: int
-    critique_feedback: str
-    last_error: str
-    result: SkillGapReport | None
-    verdict: CritiqueVerdict | None
 
 
 class SkillGapCritic:
@@ -176,7 +152,7 @@ class SkillGapAdvisor:
         """
         self._llm_client = llm_client
         self._critic = critic or SkillGapCritic()
-        self._graph = self._compile_graph()
+        self._runner = self._build_runner()
 
     def build_prompts(
         self,
@@ -223,65 +199,40 @@ class SkillGapAdvisor:
         )
         return system_prompt, user_prompt
 
-    def _compile_graph(self) -> Any:
-        """Compile the ``analyze_gaps -> critique_report`` LangGraph subgraph.
+    def _build_runner(
+        self,
+    ) -> CritiqueLoopRunner[
+        tuple[CandidateProfile, list[JobOffer], int],
+        SkillGapReport,
+    ]:
+        """Build the shared LangGraph runner for skill-gap analysis retries.
 
         Returns:
-            Compiled LangGraph ``StateGraph`` handling self-critique retries.
+            Compiled ``CritiqueLoopRunner`` executing analysis and critique.
         """
+        from job_match_agent.graph.critique_loop import (
+            CritiqueLoopRunner,
+            append_revision_feedback,
+        )
 
-        def analyze_gaps(state: GapWorkerState) -> dict[str, object]:
-            """Generate a skill-gap report and capture schema errors for retry.
-
-            Args:
-                state: Current ``GapWorkerState`` for one analysis run.
-
-            Returns:
-                Partial state update with ``attempt``, ``result``, and error info.
-
-            Raises:
-                LLMClientError: If all retry attempts fail with schema/client errors.
-            """
-            attempt = state.get("attempt", 0) + 1
-            max_retries = max(1, state.get("max_retries", 2))
-            profile = state["profile"]
-            jobs = state["jobs"]
-            timeframe_weeks = state["timeframe_weeks"]
-
+        def analyze_gaps(
+            context: tuple[CandidateProfile, list[JobOffer], int],
+            feedback: str,
+            attempt: int,
+        ) -> SkillGapReport:
+            profile, jobs, timeframe_weeks = context
             system_prompt, user_prompt = self.build_prompts(
                 profile,
                 jobs,
                 timeframe_weeks=timeframe_weeks,
             )
-            feedback = state.get("critique_feedback", "").strip()
-            if feedback:
-                user_prompt = (
-                    f"{user_prompt}\n\n"
-                    f"Revision feedback from previous attempt ({attempt - 1}):\n"
-                    f"{feedback}\n"
-                    "Fix every issue above and return strictly valid JSON."
-                )
-
-            try:
-                payload = _generate_gap_payload(
-                    self._llm_client,
-                    system_prompt,
-                    user_prompt,
-                )
-            except LLMClientError as exc:
-                if attempt >= max_retries:
-                    raise
-                return {
-                    "attempt": attempt,
-                    "result": None,
-                    "last_error": str(exc),
-                    "critique_feedback": (
-                        f"Previous attempt failed JSON/schema validation: {exc}. "
-                        "Return strictly valid JSON with all required keys."
-                    ),
-                }
-
-            report = SkillGapReport(
+            user_prompt = append_revision_feedback(user_prompt, feedback, attempt)
+            payload = _generate_gap_payload(
+                self._llm_client,
+                system_prompt,
+                user_prompt,
+            )
+            return SkillGapReport(
                 candidate_name=profile.name,
                 target_roles=[f"{job.title} @ {job.company}" for job in jobs],
                 timeframe_weeks=timeframe_weeks,
@@ -292,77 +243,24 @@ class SkillGapAdvisor:
                 executive_summary=payload.executive_summary,
                 analysis_attempts=attempt,
             )
-            return {
-                "attempt": attempt,
-                "result": report,
-                "last_error": "",
-            }
 
-        def critique_report(state: GapWorkerState) -> dict[str, object]:
-            """Validate the generated ``SkillGapReport`` and attach critique notes.
+        def critique_report(
+            context: tuple[CandidateProfile, list[JobOffer], int],
+            result: SkillGapReport,
+        ) -> CritiqueVerdict:
+            profile, jobs, _ = context
+            return self._critic.evaluate(profile, jobs, result)
 
-            Args:
-                state: Current ``GapWorkerState`` after ``analyze_gaps``.
-
-            Returns:
-                Partial state update with ``verdict``, updated ``result``, and
-                ``critique_feedback``.
-            """
-            result = state.get("result")
-            if result is None:
-                error_msg = state.get("last_error") or "Skill-gap analysis failed."
-                verdict = CritiqueVerdict(
-                    passed=False,
-                    issues=[error_msg],
-                    feedback=state.get("critique_feedback", error_msg),
-                )
-                return {
-                    "verdict": verdict,
-                    "critique_feedback": verdict.feedback,
-                }
-
-            verdict = self._critic.evaluate(state["profile"], state["jobs"], result)
-            updated_result = result.model_copy(
+        return CritiqueLoopRunner(
+            generate_node="analyze_gaps",
+            critique_node="critique_report",
+            generate_fn=analyze_gaps,
+            critique_fn=critique_report,
+            attach_verdict=lambda result, verdict: result.model_copy(
                 update={"critique_notes": verdict.feedback}
-            )
-            return {
-                "verdict": verdict,
-                "result": updated_result,
-                "critique_feedback": verdict.feedback,
-            }
-
-        def route_after_critique(state: GapWorkerState) -> str:
-            """Route to retry or finish based on the critique verdict and budget.
-
-            Args:
-                state: Current ``GapWorkerState`` after ``critique_report``.
-
-            Returns:
-                ``"retry"`` when critique failed with remaining retries, else
-                ``"done"``.
-            """
-            verdict = state.get("verdict")
-            attempt = state.get("attempt", 1)
-            max_retries = max(1, state.get("max_retries", 2))
-            if verdict is not None and not verdict.passed and attempt < max_retries:
-                return "retry"
-            return "done"
-
-        builder = StateGraph(GapWorkerState)
-        builder.add_node("analyze_gaps", analyze_gaps)
-        builder.add_node("critique_report", critique_report)
-
-        builder.add_edge(START, "analyze_gaps")
-        builder.add_edge("analyze_gaps", "critique_report")
-        builder.add_conditional_edges(
-            "critique_report",
-            route_after_critique,
-            {
-                "retry": "analyze_gaps",
-                "done": END,
-            },
+            ),
+            failure_label="Skill-gap analysis",
         )
-        return builder.compile()
 
     def analyze(
         self,
@@ -390,23 +288,13 @@ class SkillGapAdvisor:
         if not job_list:
             raise ValueError("Provide at least one target job offer to analyze.")
 
-        final_state = self._graph.invoke(
-            {
-                "profile": profile,
-                "jobs": job_list,
-                "timeframe_weeks": timeframe_weeks,
-                "max_retries": max(1, max_retries),
-                "attempt": 0,
-                "critique_feedback": "",
-                "last_error": "",
-                "result": None,
-                "verdict": None,
-            }
+        outcome = self._runner.run(
+            (profile, job_list, timeframe_weeks),
+            max_retries=max_retries,
         )
-        result = final_state.get("result")
-        if result is None:
+        if outcome.result is None:
             raise LLMClientError("Skill-gap analysis produced no valid result.")
-        return result
+        return outcome.result
 
     def render_mermaid(self) -> str:
         """Render the skill-gap analysis self-critique subgraph as Mermaid.
@@ -414,4 +302,4 @@ class SkillGapAdvisor:
         Returns:
             Mermaid flowchart definition string.
         """
-        return str(self._graph.get_graph().draw_mermaid())
+        return self._runner.render_mermaid()
