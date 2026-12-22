@@ -25,7 +25,7 @@
 
 <br/>
 
-**Job-Search-Agent** is a production-minded **multi-agent LangGraph system** and **Model Context Protocol ([MCP](https://modelcontextprotocol.io/)) v2 server** (`job-search-agent`) that automates bilingual **English / French** job hunting (`CDI`, `CDD`, `Full-time`, `Internship`). It parses PDF CVs, runs hybrid **`0–100%` ATS compatibility audits**, aggregates live postings across **5 zero-API-key job boards**, scores opportunities via parallel map-reduce fan-out with **4 self-critique subgraphs**, researches hiring companies, builds upskilling roadmaps, and drafts tailored outreach—without fabricating candidate credentials.
+**Job-Search-Agent** is a production-minded **multi-agent LangGraph system** and **Model Context Protocol ([MCP](https://modelcontextprotocol.io/)) v2 server** (`job-search-agent`) that automates bilingual **English / French** job hunting (`CDI`, `CDD`, `Full-time`, `Internship`, `Alternance`, `PhD`). It parses PDF CVs into rich structured profiles, runs hybrid **`0–100%` ATS compatibility audits** (with dynamic offer keywords and layout-risk checks), aggregates live postings concurrently across **7 job boards** (5 zero-key global + optional Adzuna FR/EU & France Travail v2), scores opportunities via a weighted **100-pt rubric** with **4 grounded self-critique subgraphs**, researches hiring companies, builds upskilling roadmaps, and drafts tailored outreach—without fabricating candidate credentials.
 
 Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any **Bring-Your-Own-Key (BYOK)** OpenAI-compatible provider (OpenAI, Groq, OpenRouter, Mistral), or plug all 11 tools directly into **Claude Desktop**, **Cursor**, or external LangGraph agents via `uv run python mcp_server.py`.
 
@@ -36,11 +36,12 @@ Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any 
 - **Scoping + 5-Executor Multi-Agent Architecture:** A toolless `scoping_agent` (`0` tools) greets and onboards users, clarifies missing inputs, declines out-of-scope requests, and dispatches tasks sequentially to 5 strictly allowlisted executor agents (`agent_discovery`, `agent_matching`, `agent_profile`, `agent_cv`, `agent_application` — `3 / 2 / 3 / 2 / 1` split).
 - **Per-Agent Heterogeneous Model & Key Routing:** Assign each agent its own endpoint, model, API key, and temperature (`SCOPING_AGENT_LLM_*`, `DISCOVERY_AGENT_LLM_*`, `MATCHING_AGENT_LLM_*`, `PROFILE_AGENT_LLM_*`, `CV_AGENT_LLM_*`, `APPLICATION_AGENT_LLM_*`) based on task strength—or inherit automatically from global `LLM_*` defaults.
 - **Stateful LangGraph Map-Reduce & HITL:** `JobMatchOrchestrator` coordinates `ingest_profile`, conditional job acquisition, optional human-in-the-loop `interrupt()` review (`--interactive`), parallel `Send` worker fan-out, and `operator.add` reduction.
-- **4 Self-Critique & Auto-Retry Subgraphs:** Generator-critic loops (`EvaluationCritic`, `DraftCritic`, `SkillGapCritic`, `ATSCoachingCritic`) backed by **Pydantic v2** schemas automatically catch malformed JSON, unfilled `[Placeholders]`, and score/skill contradictions.
-- **Hybrid Bilingual ATS CV Checker (`0–100%`):** Combines deterministic `pypdf` audits (extractability, length, contact signals, EN/FR ATS sections, formatting, and offer keyword `%`, works with `--no-llm`) with optional self-critiqued LLM coaching.
+- **Weighted 100-pt Rubric & Grounded Self-Critique Loops:** `JobMatchAgent` scores across 4 anchored dimensions (`40` skills, `25` seniority/experience, `20` contract/location/work mode, `15` domain/role/dealbreakers). Generator-critic loops (`EvaluationCritic`, `DraftCritic`, `SkillGapCritic`, `ATSCoachingCritic`) backed by **Pydantic v2** schemas catch malformed JSON, unfilled `[Placeholders]`, ungrounded skills, false missing skills, dealbreaker conflicts, ≥2-tier seniority gaps, and inflated years-of-experience claims.
+- **Rich Bilingual `CandidateProfile` & Line-Aware CV Parsing:** Canonical `ExperienceLevel` and `WorkMode` `Literal` types with EN/FR alias normalization, structured `experiences`, `education`, `certifications`, and `excluded_terms`, line-preserving PDF extraction, standalone heading slicing, and EN/FR text-month date parsing.
+- **Hybrid Bilingual ATS CV Checker (`0–100%`):** Combines deterministic `pypdf` audits (extractability, length, contact signals, line-based EN/FR section headings, multi-column/table layout-risk heuristics, 84 curated + dynamic fallback offer keywords with synonym matching, works with `--no-llm`) with optional self-critiqued LLM coaching.
 - **Official MCP v2 Server (`job-search-agent`):** Exposes all 11 focused tools over `stdio` (with `stderr`-only logs) or `streamable-http` / `sse` via `uv run python mcp_server.py` or `uv run job-agent-mcp`.
-- **5 Free Zero-Key Live Job Boards + DuckDuckGo Intel:** Aggregates, cleans HTML, deduplicates, and Stage-1 pre-ranks offers (`3x` weight on `CDI`/`CDD`/contract match) from `Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, and `RemoteOK`, plus DuckDuckGo engineering stack detection.
-- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **104 offline `pytest` tests** in GitHub Actions CI, and `pre-commit` + `betterleaks` secret scanning.
+- **7 Live Job Boards (Concurrent) + DuckDuckGo Intel:** Fetches concurrently (`ThreadPoolExecutor`), cleans HTML, deduplicates, and Stage-1 pre-ranks offers (word-boundary matching, EN/FR synonyms, seniority/location scoring, `excluded_terms` penalties) across **5 zero-key global boards** (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`) plus optional **FR/EU boards** (`Adzuna` & `France Travail API v2`), and detects company tech stacks via DuckDuckGo.
+- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **121 offline `pytest` tests** in GitHub Actions CI, CLI `--api-key` log redaction, RGPD-enforced local `agent_profile` CV parsing, and `pre-commit` + `betterleaks` secret scanning.
 
 ---
 
@@ -60,7 +61,7 @@ Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any 
 | `agent_cv` | CV quality & career coaching: hybrid ATS compatibility auditing (`0–100%`), skill-gap analysis, and CV bullet tailoring. | `check_cv_ats`, `analyze_skill_gaps` |
 | `agent_application` | Tailored cover letters, recruiter emails, and LinkedIn outreach copywriting. | `draft_application` |
 
-3. **Privacy-First Backends & CI/CD:** `LangChainOpenAIClient` (with 3-tier JSON/structured fallback for local Ollama and BYOK endpoints), 5 public job APIs, DuckDuckGo search, gitignored local files, and `betterleaks` pre-commit protection.
+3. **Privacy-First Backends & CI/CD:** `LangChainOpenAIClient` (with 3-tier JSON/structured fallback for local Ollama and BYOK endpoints), 7 live job APIs (5 zero-key global + optional Adzuna FR/EU & France Travail v2), DuckDuckGo search, gitignored local files, and `betterleaks` pre-commit protection.
 
 <details>
 <summary>View compiled LangGraph Mermaid source (CLI: <code>uv run job-agent graph --multi-agent</code>)</summary>
@@ -131,10 +132,10 @@ Does everything look accurate? Edit any field or reply "confirm" to see actions.
 
 - **Least-Privilege Multi-Agent Split (`3 / 2 / 3 / 2 / 1`):** Splitting 11 tools across `scoping_agent` (`0` tools) and 5 hard-allowlisted executors (`ScopedExecutorAgent`) caps every executor at ≤3 tools, reducing tool-selection ambiguity on smaller local models (Ollama) and letting each agent's scope, prompts, and tool bindings be unit-tested in isolation.
 - **Tiered Model Routing by Strength:** Lightweight routing (`scoping_agent`) and retrieval (`agent_discovery`) can use fast, low-cost local or Groq/mini models; `agent_profile` stays local on Ollama for RGPD-private CV parsing and zero-LLM profile CRUD; while `agent_matching` (scoring/critique), `agent_cv` (ATS & skill-gap coaching), and `agent_application` (copywriting) can each point to stronger specialized providers.
-- **Hybrid Deterministic + LLM Execution:** High-frequency, objective checks (`pypdf` text/section/contact extraction, `CDI`/`CDD` normalization, Stage-1 weighted keyword pre-ranking, and DuckDuckGo tech-signal detection) run deterministically at zero token cost, reserving LLM calls strictly for semantic evaluation and copywriting.
-- **Bounded Self-Critique Loops over One-Shot Generation:** Rather than trusting raw LLM outputs, 4 LangGraph subgraphs validate every payload against **Pydantic v2** contracts and deterministic critics, feeding exact validation errors back to the generator up to `--max-retries`.
-- **RGPD / Privacy-by-Design:** Running against local Ollama keeps candidate CVs 100% on-premise with zero external PII transmission; external job-board APIs and DuckDuckGo only ever receive search keywords or company names.
-- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **104 deterministic tests** to run in ~1.5s inside GitHub Actions CI with zero external API keys or network calls.
+- **Hybrid Deterministic + LLM Execution:** High-frequency, objective checks (`pypdf` text/heading/contact/layout-risk extraction, 84 curated + dynamic ATS keywords, `CDI`/`CDD` normalization, word-boundary/synonym Stage-1 pre-ranking, and DuckDuckGo tech-signal detection) run deterministically at zero token cost, reserving LLM calls strictly for semantic evaluation and copywriting.
+- **Grounded, Bounded Self-Critique Loops:** Rather than trusting one-shot LLM outputs, 4 LangGraph subgraphs validate every payload against **Pydantic v2** contracts and profile-grounding critics (verifying `matching_skills`, dealbreakers, seniority gaps, and experience claims), feeding exact errors back to the generator up to `--max-retries`.
+- **RGPD / Privacy-by-Design:** Running against local Ollama keeps candidate CVs 100% on-premise with zero external PII transmission; every CLI/tool `CVProfileParser` path is routed strictly through `agent_profile`, and external job-board APIs/DuckDuckGo only ever receive search keywords or company names.
+- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **121 deterministic tests** to run in GitHub Actions CI with zero external API keys or network calls.
 
 ---
 
@@ -168,6 +169,8 @@ LLM_TEMPERATURE=0.2
 | `CV_AGENT_LLM_*` | Inherits from `LLM_*` | Strong coaching & structured critique (ATS & skill-gap roadmaps) |
 | `APPLICATION_AGENT_LLM_*` | Inherits from `LLM_*` | Strong copywriting for cover letters & outreach (e.g., `mistral-large-latest`) |
 
+> **Optional FR/EU Job Boards:** The 5 global boards require no keys. To auto-enable **Adzuna (FR/EU)** inside `--sources all`, add `ADZUNA_APP_ID=<your-id>`, `ADZUNA_APP_KEY=<your-key>`, and `ADZUNA_COUNTRY=fr` (optional `FRANCE_TRAVAIL_CLIENT_ID` / `FRANCE_TRAVAIL_CLIENT_SECRET` also supported for **France Travail API v2**).
+
 ### 3. Start Using the Agent
 ```bash
 # Start interactive multi-agent chat (scoping + 5 specialized executors)
@@ -194,8 +197,8 @@ All **11 focused tools** are defined once in [tools.py](./src/job_match_agent/gr
 
 | `@tool` / MCP Tool | Executor Agent | LLM? | What It Does |
 |---|---|---|---|
-| `list_job_sources` | `agent_discovery` | No | Returns the 5 free job boards, masked LLM endpoint config, and `TOOL_CATALOG` metadata. |
-| `search_job_offers` | `agent_discovery` | No | Fetches and Stage-1 pre-ranks offers across local JSON or the 5 free live APIs (no LLM scoring). |
+| `list_job_sources` | `agent_discovery` | No | Returns all 7 job boards with `source_status` readiness hints, masked LLM config, and `TOOL_CATALOG` metadata. |
+| `search_job_offers` | `agent_discovery` | No | Fetches concurrently and Stage-1 pre-ranks offers across local JSON or active live APIs (5 zero-key + optional Adzuna/France Travail, no LLM scoring). |
 | `research_company` | `agent_discovery` | Optional | Queries DuckDuckGo (HTML + Instant Answer), detects engineering tech signals, and optionally summarizes with LLM. |
 | `match_and_rank_jobs` | `agent_matching` | Yes | Runs `JobMatchOrchestrator` (`Send` parallel fan-out + `EvaluationCritic` retries) and returns ranked matches. |
 | `compare_cv_to_offer` | `agent_matching` | Yes | Scores CV/profile fit against one offer (external URL via JSON-LD/HTML, local file, or inline text). |
@@ -290,7 +293,7 @@ uv run job-agent graph --multi-agent --output multi_agent.mmd
 | `--max-retries <n>` | Maximum self-critique / JSON repair retry attempts per subgraph (default: `2`). |
 | `--thread-id <id>` | Checkpoint thread ID for stateful `InMemorySaver` runs (default: `default`). |
 | `--cv <path>` | Load candidate data directly from a PDF CV instead of a JSON `--profile`. |
-| `--live` / `--sources <csv>` | Fetch live jobs from `all`, `arbeitnow`, `remotive`, `jobicy`, `himalayas`, `remoteok`. |
+| `--live` / `--sources <csv>` | Fetch live jobs from `all`, `arbeitnow`, `remotive`, `jobicy`, `himalayas`, `remoteok`, `francetravail`, `adzuna`. |
 | `--contract` / `--domain` / `--location` / `--level` | Override sought contract types (`CDI,Full-time`), domains (`AI,SaaS`), locations, or seniority. |
 | `--output-json <path>` | Export structured Pydantic results to a formatted JSON file. |
 
@@ -315,7 +318,7 @@ LangGraph-Orchestration/
 │   ├── llm_client.py                    # LangChainOpenAIClient (ChatOpenAI + Ollama-safe fallback)
 │   ├── cv_parser.py                     # PDF text extraction + deterministic CDI/CDD enrichment
 │   ├── ats_checker.py                   # Hybrid deterministic + LangGraph ATS CV auditor
-│   ├── job_source.py                    # Local JSON loader + 5 free live public job API boards
+│   ├── job_source.py                    # Local JSON + 5 zero-key & 2 FR/EU APIs (concurrent + Stage-1 ranker)
 │   ├── offer_loader.py                  # Single-offer URL (JSON-LD/HTML), file, and text loader
 │   ├── matcher.py                       # Core job evaluation prompt & scoring logic
 │   ├── application_drafter.py           # Self-critique LangGraph cover letter & outreach drafter
@@ -327,7 +330,7 @@ LangGraph-Orchestration/
 │       ├── workflow.py                  # JobMatchOrchestrator (Send fan-out + HITL + InMemorySaver)
 │       ├── tools.py                     # 11 explicit LangGraph @tool definitions & TOOL_CATALOG
 │       └── multi_agent.py               # Scoping agent + 5 allowlisted executor agents orchestrator
-└── tests/                               # 104 offline unit, graph, multi-agent, routing, MCP, and repo tests
+└── tests/                               # 121 offline unit, graph, multi-agent, routing, MCP, and repo tests
 ```
 
 ---
@@ -340,7 +343,7 @@ LangGraph-Orchestration/
 |---|---|---|
 | **Local Ollama (`localhost:11434`)** | Default mode | Prompts & CV text stay 100% on your local machine (RGPD-safe). |
 | **BYOK Cloud LLM** | Only when configured in `.env` / CLI | Candidate profile, CV text, or job offers needed for the command you ran. |
-| **5 Public Job APIs** (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`) | `match --live`, `search_job_offers(live=True)` | Only optional search keywords—never your CV or personal profile. |
+| **7 Live Job APIs** (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`, optional `Adzuna` & `France Travail`) | `match --live`, `search_job_offers(live=True)` | Only optional search keywords (plus city/contract filters on FR/EU boards)—never your CV or full profile. |
 | **DuckDuckGo** (`html.duckduckgo.com`, `api.duckduckgo.com`) | `research` / `research_company` | Only the target company name and focus query—never your CV. |
 | **Local Files (`*.pdf`, `*.local.json`, `.env`, `.cache/`)** | Always | Kept strictly local and gitignored (blocked from commits by `betterleaks`). |
 
@@ -359,7 +362,7 @@ Validated offline with mocked LLM/HTTP boundaries, strict Pydantic v2 validation
 
 | Check | Tool | Coverage / Standard |
 |---|---|---|
-| **Unit, Graph & Repo Tests** | `pytest` | **104 offline tests** covering models, clients, multi-agent scoping/executors, per-agent routing, LangGraph orchestration, HITL, retries, all 11 `@tool`s, MCP server, CLI, and repo compliance. |
+| **Unit, Graph & Repo Tests** | `pytest` | **121 offline tests** covering models, clients, multi-agent scoping/executors, per-agent routing, grounding critics, LangGraph orchestration, HITL, retries, all 11 `@tool`s, MCP server, CLI, and repo compliance. |
 | **Code Formatting** | `black` | 88-character formatting across `src/` and `tests/`. |
 | **Static & Docstring Linting** | `ruff` | `E`, `F`, `I`, `UP`, `B`, `D`, and `DOC` rules (Google-style `Args`/`Returns`/`Attributes`/`Raises`). |
 | **Secret Scanning** | `pre-commit` + `betterleaks` | Blocks API keys, private keys, and sensitive files before every commit. |
