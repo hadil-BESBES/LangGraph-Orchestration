@@ -162,8 +162,8 @@ _GREETING_SECTION_TITLES: dict[ExecutorAgentRole, str] = {
 _MULTI_AGENT_TOOL_LABELS: dict[str, str] = {
     "list_job_sources": "List available job sources",
     "search_job_offers": (
-        "Browse live job offers across the 5 free boards (fast Stage-1 "
-        "pre-rank, no LLM)"
+        "Browse live job offers across supported boards (5 zero-key + France "
+        "Travail & Adzuna FR/EU, fast Stage-1 pre-rank, no LLM)"
     ),
     "import_cv_profile": "Parse your CV PDF into a validated CandidateProfile",
     "get_candidate_profile": "View your current CandidateProfile anytime",
@@ -386,7 +386,8 @@ class ScopedExecutorAgent:
             "Rules:\n"
             "1. Only call tools from your allowed tool list above.\n"
             "2. Never invent job listings, ATS scores, supported job boards "
-            "(only arbeitnow, remotive, jobicy, himalayas, remoteok exist), "
+            "(only arbeitnow, remotive, jobicy, himalayas, remoteok, "
+            "francetravail, adzuna exist), "
             "or candidate credentials not returned by a tool.\n"
             "3. Execute immediately using sensible defaults for optional "
             "arguments instead of asking follow-up questions:\n"

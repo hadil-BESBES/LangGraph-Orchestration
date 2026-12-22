@@ -25,8 +25,10 @@ from job_match_agent.graph import (
     build_agent_tools,
 )
 from job_match_agent.job_source import (
+    AdzunaJobSource,
     ArbeitnowJobSource,
     BaseJobSource,
+    FranceTravailJobSource,
     HimalayasJobSource,
     JobicyJobSource,
     JsonJobSource,
@@ -89,6 +91,7 @@ __all__ = [
     "ATSCompatibilityChecker",
     "ATSCompatibilityReport",
     "ATSRecommendation",
+    "AdzunaJobSource",
     "ArbeitnowJobSource",
     "BaseJobSource",
     "CVBulletSuggestion",
@@ -107,6 +110,7 @@ __all__ = [
     "ExecutorTrace",
     "ExperienceEntry",
     "ExperienceLevel",
+    "FranceTravailJobSource",
     "HimalayasJobSource",
     "JobAgent",
     "JobMatchAgent",
