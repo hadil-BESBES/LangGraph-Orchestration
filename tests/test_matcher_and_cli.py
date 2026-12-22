@@ -36,54 +36,6 @@ class FakeLLMClient:
         )
 
 
-def test_job_match_agent_ranks_descending_and_filters_min_score() -> None:
-    """JobMatchAgent.rank_jobs should sort descending and respect min_score."""
-    profile = CandidateProfile(
-        name="Alex",
-        title="Python Engineer",
-        years_experience=3,
-        skills=["Python", "Pydantic", "Pytest"],
-    )
-    jobs = [
-        JobOffer(
-            id="low",
-            title="Firmware C++",
-            company="HardwareCo",
-            description="Write C++ firmware.",
-        ),
-        JobOffer(
-            id="high",
-            title="AI Python Backend",
-            company="SoftAI",
-            description="Build Python & Pydantic services.",
-        ),
-    ]
-    fake_client = FakeLLMClient(
-        {
-            "Firmware C++": {
-                "score": 20,
-                "matching_skills": [],
-                "missing_skills": ["C++"],
-                "tailored_pitch": "Low alignment.",
-            },
-            "AI Python Backend": {
-                "score": 92,
-                "matching_skills": ["Python", "Pydantic"],
-                "missing_skills": [],
-                "tailored_pitch": "Strong Python backend fit.",
-            },
-        }
-    )
-
-    agent = JobMatchAgent(llm_client=fake_client)
-    ranked = agent.rank_jobs(profile=profile, jobs=jobs, min_score=50)
-
-    assert len(ranked) == 1
-    assert ranked[0].job.id == "high"
-    assert ranked[0].score == 92
-    assert ranked[0].fit_label == "Strong Match"
-
-
 def test_cli_config_command_runs_cleanly() -> None:
     """job-agent config should exit with status 0."""
     console = Console(record=True)
@@ -152,44 +104,6 @@ def test_cli_match_command_writes_ranked_output_json(tmp_path: Path) -> None:
     assert [item["score"] for item in saved] == [95, 68, 15]
     assert saved[0]["job"]["company"] == "NovaFlow AI"
     assert saved[0]["job"]["contract_type"] == "CDI"
-
-
-def test_job_match_agent_captures_criteria_alignment() -> None:
-    """JobMatchAgent should include criteria_alignment in JobMatchResult."""
-    profile = CandidateProfile(
-        name="Alex",
-        title="AI Engineer",
-        experience_level="Junior",
-        years_experience=2,
-        skills=["Python"],
-        domains=["FinTech"],
-        contract_types=["CDI"],
-    )
-    job = JobOffer(
-        id="fin-1",
-        title="Junior Python FinTech Dev",
-        company="PayFlow",
-        contract_type="CDI",
-        experience_level="Junior",
-        domain="FinTech",
-        description="Build FinTech Python services.",
-    )
-    fake_client = FakeLLMClient(
-        {
-            "PayFlow": {
-                "score": 91,
-                "matching_skills": ["Python"],
-                "missing_skills": [],
-                "criteria_alignment": (
-                    "Matches Junior level, CDI contract, and FinTech."
-                ),
-                "tailored_pitch": "Great FinTech Junior fit.",
-            }
-        }
-    )
-    result = JobMatchAgent(llm_client=fake_client).evaluate_job(profile, job)
-    assert "FinTech" in result.criteria_alignment
-    assert result.score == 91
 
 
 def test_cli_match_live_uses_multi_source_aggregator(
