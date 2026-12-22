@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -11,6 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 from pypdf import PdfReader
 
+from job_match_agent.job_source import _matches_any_synonym
 from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
 from job_match_agent.models import (
     ATSCheckItem,
@@ -63,30 +65,190 @@ _OFFER_TECH_KEYWORDS: tuple[str, ...] = (
     "Go",
     "Rust",
     "Java",
+    "Scala",
     "C++",
     "SQL",
     "FastAPI",
     "Django",
+    "Flask",
+    "Spring",
+    "Node.js",
     "React",
     "Next.js",
+    "Vue",
+    "Angular",
+    "GraphQL",
+    "REST",
+    "gRPC",
     "Docker",
     "Kubernetes",
+    "Helm",
+    "ArgoCD",
+    "Terraform",
+    "Linux",
     "AWS",
     "GCP",
     "Azure",
     "PostgreSQL",
+    "MySQL",
+    "MongoDB",
     "Redis",
+    "Elasticsearch",
     "PyTorch",
     "TensorFlow",
+    "Scikit-learn",
+    "Pandas",
+    "NumPy",
+    "MLOps",
+    "MLflow",
+    "NLP",
+    "GenAI",
+    "Generative AI",
+    "Machine Learning",
+    "Deep Learning",
+    "HuggingFace",
+    "Transformers",
+    "vLLM",
     "LangGraph",
     "LangChain",
+    "LangSmith",
+    "OpenAI",
     "Pydantic",
+    "MCP",
     "LLM",
     "RAG",
+    "Qdrant",
+    "Pinecone",
+    "Chroma",
+    "FAISS",
+    "Airflow",
+    "dbt",
+    "Spark",
+    "Kafka",
+    "Snowflake",
+    "Databricks",
+    "BigQuery",
+    "Tableau",
+    "Power BI",
+    "Excel",
     "Git",
     "CI/CD",
+    "GitHub Actions",
+    "GitLab CI",
+    "Prometheus",
+    "Grafana",
+    "OpenTelemetry",
     "Pytest",
+    "DevSecOps",
+    "Cybersecurity",
+    "OAuth",
 )
+
+_DYNAMIC_TOKEN_RE = re.compile(r"\b[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9+#.\-]{1,}\b")
+_DYNAMIC_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "your",
+        "you",
+        "our",
+        "will",
+        "are",
+        "have",
+        "has",
+        "who",
+        "can",
+        "all",
+        "not",
+        "but",
+        "its",
+        "their",
+        "about",
+        "into",
+        "more",
+        "over",
+        "than",
+        "across",
+        "work",
+        "team",
+        "role",
+        "position",
+        "job",
+        "company",
+        "seeking",
+        "looking",
+        "hiring",
+        "join",
+        "strong",
+        "experience",
+        "years",
+        "year",
+        "build",
+        "building",
+        "develop",
+        "manage",
+        "help",
+        "new",
+        "full",
+        "time",
+        "remote",
+        "hybrid",
+        "onsite",
+        "paris",
+        "france",
+        "les",
+        "des",
+        "une",
+        "pour",
+        "avec",
+        "dans",
+        "sur",
+        "par",
+        "plus",
+        "vous",
+        "nous",
+        "est",
+        "sont",
+        "etre",
+        "être",
+        "avoir",
+        "recherche",
+        "poste",
+        "mission",
+        "entreprise",
+        "equipe",
+        "équipe",
+        "cdi",
+        "cdd",
+        "stage",
+        "alternance",
+        "services",
+        "tools",
+        "using",
+        "required",
+        "preferred",
+        "skills",
+        "skill",
+        "responsibilities",
+        "qualifications",
+        "candidate",
+        "must",
+        "able",
+        "good",
+        "great",
+        "high",
+        "based",
+        "level",
+    }
+)
+_HEADING_PREFIX_RE = re.compile(r"^\s*(?:[#*•▪●\-–—]+\s*)?")
+_COLUMN_GAP_RE = re.compile(r"\S(?: {4,}|\t+)\S")
+_BOX_DRAWING_RE = re.compile(r"[\u2500-\u257f]")
 
 _PLACEHOLDER_TOKENS: tuple[str, ...] = (
     "[your",
@@ -149,11 +311,16 @@ class CVDocumentReader:
 def _extract_offer_keywords(offer: JobOffer) -> list[str]:
     """Extract deduplicated ATS keywords from a target ``JobOffer``.
 
+    Prioritizes explicit ``required_skills`` and curated tech terms. When fewer
+    than 3 keywords are found (for example, non-tech or niche postings), falls
+    back to dynamic extraction of acronyms, proper terms, and high-frequency
+    domain words (capped at 12 keywords total).
+
     Args:
         offer: Target job posting supplying required skills and description.
 
     Returns:
-        Order-preserving list of target ATS keywords.
+        Order-preserving list of target ATS keywords (max 12 entries).
     """
     keywords: list[str] = []
     seen: set[str] = set()
@@ -170,7 +337,130 @@ def _extract_offer_keywords(offer: JobOffer) -> list[str]:
         if pattern.search(corpus) and token.lower() not in seen:
             seen.add(token.lower())
             keywords.append(token)
-    return keywords
+
+    if len(keywords) < 3:
+        counts: Counter[str] = Counter()
+        display_form: dict[str, str] = {}
+        is_special: dict[str, bool] = {}
+        for match in _DYNAMIC_TOKEN_RE.finditer(corpus):
+            raw_tok = match.group(0).strip(".-")
+            low = raw_tok.lower()
+            if len(raw_tok) < 2 or low in _DYNAMIC_STOPWORDS:
+                continue
+            has_upper_sig = (raw_tok.isupper() and len(raw_tok) >= 2) or (
+                any(ch.isupper() for ch in raw_tok[1:]) and len(raw_tok) >= 3
+            )
+            if not has_upper_sig and len(raw_tok) < 4:
+                continue
+            counts[low] += 1
+            display_form.setdefault(low, raw_tok)
+            if has_upper_sig:
+                is_special[low] = True
+
+        ranked_dynamic = sorted(
+            counts.keys(),
+            key=lambda key: (1 if is_special.get(key) else 0, counts[key], len(key)),
+            reverse=True,
+        )
+        for key in ranked_dynamic:
+            if len(keywords) >= 12:
+                break
+            if key not in seen:
+                seen.add(key)
+                keywords.append(display_form[key])
+
+    return keywords[:12]
+
+
+def _detect_sections(raw_text: str) -> tuple[list[str], list[str]]:
+    """Detect standard ATS sections using standalone headings when multi-line.
+
+    When newlines are present, restricts checks to concise standalone heading
+    lines (<= 50 characters, <= 5 words) so body sentences mentioning words like
+    ``"experience"`` or ``"skills"`` do not create false positives. Falls back
+    to word-boundary text search for single-line flattened text.
+
+    Args:
+        raw_text: Extracted CV text across all pages.
+
+    Returns:
+        Tuple of ``(detected_sections, missing_sections)``.
+    """
+    detected_sections: list[str] = []
+    missing_sections: list[str] = []
+
+    if "\n" in raw_text:
+        candidate_lines: list[str] = []
+        for line in raw_text.splitlines():
+            cleaned = _HEADING_PREFIX_RE.sub("", line).strip().rstrip(":").strip()
+            if not cleaned or len(cleaned) > 50 or len(cleaned.split()) > 5:
+                continue
+            candidate_lines.append(cleaned.lower())
+
+        for section, aliases in _SECTION_PATTERNS.items():
+            if any(
+                any(re.search(rf"\b{re.escape(alias)}\b", line) for alias in aliases)
+                for line in candidate_lines
+            ):
+                detected_sections.append(section)
+            else:
+                missing_sections.append(section)
+        return detected_sections, missing_sections
+
+    lowered = raw_text.lower()
+    for section, aliases in _SECTION_PATTERNS.items():
+        if any(re.search(rf"\b{re.escape(alias)}\b", lowered) for alias in aliases):
+            detected_sections.append(section)
+        else:
+            missing_sections.append(section)
+    return detected_sections, missing_sections
+
+
+def _detect_layout_risks(raw_text: str) -> list[str]:
+    """Identify text-level indicators of multi-column, table, or box layouts.
+
+    Args:
+        raw_text: Extracted CV text across all pages.
+
+    Returns:
+        List of concise human-readable layout risk descriptions.
+    """
+    risks: list[str] = []
+    non_empty_lines = [line for line in raw_text.splitlines() if line.strip()]
+
+    column_gap_lines = sum(1 for line in non_empty_lines if _COLUMN_GAP_RE.search(line))
+    if column_gap_lines >= 4:
+        risks.append(
+            f"wide multi-column spacing detected on {column_gap_lines} line(s)"
+        )
+
+    pipe_table_lines = sum(1 for line in non_empty_lines if line.count("|") >= 2)
+    if pipe_table_lines >= 3:
+        risks.append(f"table-like pipe formatting on {pipe_table_lines} line(s)")
+
+    if len(non_empty_lines) >= 15:
+        short_fragments = 0
+        for line in non_empty_lines:
+            stripped = _HEADING_PREFIX_RE.sub("", line).strip().rstrip(":").strip()
+            if not stripped or _BULLET_LINE_RE.match(line):
+                continue
+            words = stripped.split()
+            if len(words) <= 2 and not any(
+                re.search(rf"\b{re.escape(alias)}\b", stripped.lower())
+                for aliases in _SECTION_PATTERNS.values()
+                for alias in aliases
+            ):
+                short_fragments += 1
+        if short_fragments / len(non_empty_lines) >= 0.45:
+            risks.append(
+                f"high line fragmentation ({short_fragments}/{len(non_empty_lines)} "
+                "very short lines)"
+            )
+
+    if _BOX_DRAWING_RE.search(raw_text):
+        risks.append("box-drawing characters detected")
+
+    return risks
 
 
 class DeterministicATSAuditor:
@@ -203,7 +493,6 @@ class DeterministicATSAuditor:
         raw_text = "\n".join(pages)
         words = _WORD_RE.findall(raw_text)
         word_count = len(words)
-        lowered = raw_text.lower()
 
         checks: list[ATSCheckItem] = []
         recommendations: list[ATSRecommendation] = []
@@ -274,6 +563,26 @@ class DeterministicATSAuditor:
                     )
                 )
 
+            layout_risks = _detect_layout_risks(raw_text)
+            if layout_risks:
+                parse_score = max(0, parse_score - 5)
+                notes.append("; ".join(layout_risks))
+                recommendations.append(
+                    ATSRecommendation(
+                        priority="high",
+                        category="Layout & ATS Structure",
+                        issue=(
+                            "Potential ATS-breaking layout detected: "
+                            + "; ".join(layout_risks)
+                            + "."
+                        ),
+                        suggested_fix=(
+                            "Switch to a clean single-column layout without tables, "
+                            "sidebars, text boxes, or decorative borders."
+                        ),
+                    )
+                )
+
             parse_detail = (
                 f"Extracted {word_count} words across {page_count} page(s)."
                 + (f" Notes: {', '.join(notes)}." if notes else "")
@@ -334,13 +643,7 @@ class DeterministicATSAuditor:
         )
 
         # 3. Standard ATS Sections (25 pts)
-        detected_sections: list[str] = []
-        missing_sections: list[str] = []
-        for section, aliases in _SECTION_PATTERNS.items():
-            if any(re.search(rf"\b{re.escape(alias)}\b", lowered) for alias in aliases):
-                detected_sections.append(section)
-            else:
-                missing_sections.append(section)
+        detected_sections, missing_sections = _detect_sections(raw_text)
 
         sections_score = len(detected_sections) * 5
         if missing_sections:
@@ -424,50 +727,49 @@ class DeterministicATSAuditor:
 
         if target_offer is not None:
             target_keywords = _extract_offer_keywords(target_offer)
-            for kw in target_keywords:
-                pattern = re.compile(rf"(?<!\w){re.escape(kw)}(?!\w)", re.IGNORECASE)
-                if pattern.search(raw_text):
-                    matched_keywords.append(kw)
-                else:
-                    missing_keywords.append(kw)
-
             if target_keywords:
+                for kw in target_keywords:
+                    if _matches_any_synonym(raw_text, kw):
+                        matched_keywords.append(kw)
+                    else:
+                        missing_keywords.append(kw)
+
                 keyword_match_percent = round(
                     100 * len(matched_keywords) / len(target_keywords)
                 )
                 keyword_score = round(20 * len(matched_keywords) / len(target_keywords))
-            else:
-                keyword_match_percent = 100
-                keyword_score = 20
 
-            if missing_keywords:
-                recommendations.append(
-                    ATSRecommendation(
-                        priority="high" if keyword_match_percent < 60 else "medium",
-                        category="Target Keywords",
-                        issue=(
-                            f"Missing {len(missing_keywords)} target offer keywords: "
-                            + ", ".join(missing_keywords[:8])
-                        ),
-                        suggested_fix=(
-                            "Incorporate relevant missing keywords naturally into your "
-                            "Skills section and project/experience bullets where true."
+                if missing_keywords:
+                    recommendations.append(
+                        ATSRecommendation(
+                            priority="high" if keyword_match_percent < 60 else "medium",
+                            category="Target Keywords",
+                            issue=(
+                                f"Missing {len(missing_keywords)} target offer "
+                                "keywords: " + ", ".join(missing_keywords[:8])
+                            ),
+                            suggested_fix=(
+                                "Incorporate relevant missing keywords naturally into "
+                                "your Skills section and project/experience bullets "
+                                "where true."
+                            ),
+                        )
+                    )
+                checks.append(
+                    ATSCheckItem(
+                        category="Target Offer Keyword Match",
+                        passed=keyword_match_percent >= 60,
+                        score_awarded=keyword_score,
+                        max_score=20,
+                        detail=(
+                            f"Matched {len(matched_keywords)}/{len(target_keywords)} "
+                            f"target keywords ({keyword_match_percent}%)."
                         ),
                     )
                 )
-            checks.append(
-                ATSCheckItem(
-                    category="Target Offer Keyword Match",
-                    passed=keyword_match_percent >= 60,
-                    score_awarded=keyword_score,
-                    max_score=20,
-                    detail=(
-                        f"Matched {len(matched_keywords)}/{len(target_keywords)} "
-                        f"target keywords ({keyword_match_percent}%)."
-                    ),
-                )
-            )
-            ats_score_percent = min(100, structural_awarded + keyword_score)
+                ats_score_percent = min(100, structural_awarded + keyword_score)
+            else:
+                ats_score_percent = min(100, round(100 * structural_awarded / 80))
         else:
             ats_score_percent = min(100, round(100 * structural_awarded / 80))
 

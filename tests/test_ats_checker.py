@@ -212,3 +212,121 @@ def test_check_cv_ats_tool_and_cli_command(tmp_path: Path) -> None:
     rendered = console.export_text()
     assert "ATS Compatibility Audit" in rendered
     assert "Recommended ATS Fixes" in rendered
+
+
+def test_ats_dynamic_keywords_synonyms_and_no_fake_100() -> None:
+    """Dynamic extraction, expanded ML vocab, synonyms, and empty-offer handling."""
+    from job_match_agent.ats_checker import _extract_offer_keywords
+
+    ml_offer = JobOffer(
+        id="ml-1",
+        title="MLOps Engineer",
+        company="DataCorp",
+        description=(
+            "Experience with Scikit-learn, Pandas, MLOps, Terraform, and MLflow."
+        ),
+    )
+    ml_kw = _extract_offer_keywords(ml_offer)
+    for expected in ("Scikit-learn", "Pandas", "MLOps", "Terraform", "MLflow"):
+        assert expected in ml_kw
+
+    finance_offer = JobOffer(
+        id="fin-1",
+        title="Senior Accountant",
+        company="AuditCo",
+        description=(
+            "Manage IFRS consolidation, SAP reporting, and statutory audit cycles "
+            "with strong consolidation accuracy."
+        ),
+    )
+    fin_kw = _extract_offer_keywords(finance_offer)
+    assert "IFRS" in fin_kw
+    assert "SAP" in fin_kw
+    assert any(k.lower() == "consolidation" for k in fin_kw)
+
+    synonym_cv = (
+        "Alex\nalex@example.com | +33 6 00 00 00 00 | github.com/alex\n\n"
+        "Summary\nBackend engineer.\n\n"
+        "Experience\n- Built K8s clusters and Large Language Models APIs (2022-2025), "
+        "improving throughput by 30%.\n\n"
+        "Education\n- MSc CS\n\n"
+        "Skills\nPython, K8s, Large Language Models\n\n"
+        "Projects\n- Infra automation.\n"
+    )
+    auditor = DeterministicATSAuditor(reader=_MemoryCVReader([synonym_cv]))
+    syn_offer = JobOffer(
+        id="syn-1",
+        title="Platform Engineer",
+        company="CloudCo",
+        description="Deploy LLM services on Kubernetes with Python.",
+        required_skills=["Kubernetes", "LLM", "Python"],
+    )
+    syn_report = auditor.audit(Path("syn.pdf"), target_offer=syn_offer)
+    assert syn_report.keyword_match_percent == 100
+    assert "Kubernetes" in syn_report.matched_keywords
+    assert "LLM" in syn_report.matched_keywords
+
+    # Stopword-only offer should NOT fabricate a fake 100% keyword match
+    empty_signal_offer = JobOffer(
+        id="empty-1",
+        title="Role",
+        company="Co",
+        description="Join our team and work with us for this great role.",
+    )
+    empty_report = auditor.audit(Path("syn.pdf"), target_offer=empty_signal_offer)
+    assert empty_report.keyword_match_percent is None
+
+
+def test_ats_line_based_sections_and_layout_risk_heuristics() -> None:
+    """Body mentions must not pass sections; multi-column/tables must be flagged."""
+    paragraph_only_cv = (
+        "alex@example.com\n"
+        "I have experience building backend tools after my education in computer "
+        "science where I gained strong skills working on several team projects "
+        "and writing a brief summary of each deliverable every week.\n"
+    )
+    auditor = DeterministicATSAuditor(reader=_MemoryCVReader([paragraph_only_cv]))
+    para_report = auditor.audit(Path("para.pdf"))
+    assert len(para_report.detected_sections) == 0
+    assert len(para_report.missing_sections) == 5
+
+    multicolumn_cv = (
+        "Hadil Besbes      hadil@example.com\n"
+        "Paris, France     +33 6 12 34 56 78\n"
+        "Summary           Skills\n"
+        "AI Engineer       Python, FastAPI, Docker\n"
+        "Experience        Education\n"
+        "- Built APIs      MSc CS (2020-2023)\n"
+        "- Cut latency 30% LangGraph, Pytest\n"
+        "Projects\n"
+        "- Built an agent orchestrator with evaluation loops and clean tooling.\n"
+    )
+    clean_score = (
+        DeterministicATSAuditor(reader=_MemoryCVReader([_STRONG_CV_TEXT]))
+        .audit(Path("clean.pdf"))
+        .checks[0]
+        .score_awarded
+    )
+    col_report = DeterministicATSAuditor(
+        reader=_MemoryCVReader([multicolumn_cv])
+    ).audit(Path("twocol.pdf"))
+    assert col_report.checks[0].score_awarded < clean_score
+    assert any(
+        rec.category == "Layout & ATS Structure" and rec.priority == "high"
+        for rec in col_report.recommendations
+    )
+
+    table_cv = (
+        "Hadil Besbes\nhadil@example.com | +33 6 12 34 56 78\n"
+        "Experience\n"
+        "| 2023-2025 | AI Engineer | TechCorp |\n"
+        "| 2022-2023 | Backend Dev | DataLab |\n"
+        "| 2021-2022 | Intern      | LabCo   |\n"
+        "Summary\nPython engineer delivering APIs and ML pipelines with 30% gains.\n"
+    )
+    table_report = DeterministicATSAuditor(reader=_MemoryCVReader([table_cv])).audit(
+        Path("table.pdf")
+    )
+    assert any(
+        rec.category == "Layout & ATS Structure" for rec in table_report.recommendations
+    )
