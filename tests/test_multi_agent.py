@@ -233,7 +233,7 @@ def test_multi_agent_single_executor_discovery_and_cv_routing(
     cv_file = tmp_path / "cv.txt"
     cv_file.write_text(
         (
-            "Hadil Besbes\nhadil@example.com | +33 6 12 34 56 78\n"
+            "John Doe\njohn.doe@example.com | +33 6 12 34 56 78\n"
             "Summary\nAI Engineer\nExperience\nLangGraph developer.\n"
             "Skills\nPython, LangGraph\nEducation\nMSc CS\n"
         ),
@@ -352,7 +352,7 @@ def test_multi_agent_sequential_multi_step_and_memory(tmp_path: Path) -> None:
     cv_file = tmp_path / "cv_multi.txt"
     cv_file.write_text(
         (
-            "Hadil Besbes\nhadil@example.com\nSummary\nAI Engineer\n"
+            "John Doe\njohn.doe@example.com\nSummary\nAI Engineer\n"
             "Experience\nPython and LangGraph.\nSkills\nPython\nEducation\nMSc\n"
         ),
         encoding="utf-8",
@@ -564,7 +564,7 @@ def test_multi_agent_cv_onboarding_edit_confirm_and_view_profile(
     monkeypatch.setattr(
         PdfTextExtractor,
         "extract_text",
-        lambda self, path: "Hadil Besbes - AI Engineer - Recherche CDI a Paris",
+        lambda self, path: "John Doe - AI Engineer - Recherche CDI a Paris",
     )
 
     class _CVToolBackendLLM:
@@ -573,7 +573,7 @@ def test_multi_agent_cv_onboarding_edit_confirm_and_view_profile(
             if "resume parser" in system_prompt:
                 return json.dumps(
                     {
-                        "name": "Hadil Besbes",
+                        "name": "John Doe",
                         "title": "AI Engineer",
                         "target_roles": ["AI Engineer", "Backend Developer"],
                         "experience_level": "Junior",
@@ -719,7 +719,7 @@ def test_multi_agent_cv_onboarding_edit_confirm_and_view_profile(
     assert turn1.tool_calls_made == ["import_cv_profile"]
     assert saved_profile_path.is_file()
     assert "CandidateProfile Highlights:" in turn1.reply
-    assert "Full Name: Hadil Besbes" in turn1.reply
+    assert "Full Name: John Doe" in turn1.reply
     assert "Target Roles: AI Engineer, Backend Developer" in turn1.reply
     assert "Mobility: Île-de-France" in turn1.reply
     assert 'reply "confirm"' in turn1.reply

@@ -159,7 +159,7 @@ def test_get_and_update_candidate_profile_tools(tmp_path: Path) -> None:
 
     profile_path = tmp_path / "profile.local.json"
     initial = CandidateProfile(
-        name="Hadil",
+        name="John Doe",
         title="AI Intern",
         target_roles=["AI Intern"],
         experience_level="Intern",
@@ -182,7 +182,7 @@ def test_get_and_update_candidate_profile_tools(tmp_path: Path) -> None:
     }
 
     viewed = tools["get_candidate_profile"].invoke({"profile_path": str(profile_path)})
-    assert viewed["profile"]["name"] == "Hadil"
+    assert viewed["profile"]["name"] == "John Doe"
     assert "Mobility: Île-de-France" in viewed["highlights"]
     assert llm.calls == 0
 
@@ -286,7 +286,7 @@ def test_update_candidate_profile_rejects_invalid_years_and_missing_file(
     profile_path.write_text(
         json.dumps(
             CandidateProfile(
-                name="Hadil",
+                name="John Doe",
                 title="AI Engineer",
                 years_experience=2,
                 skills=["Python"],

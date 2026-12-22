@@ -200,7 +200,7 @@ def test_cv_profile_parser_extracts_cdi_cdd_into_contracts_and_keywords(
         def complete_json(self, system_prompt: str, user_prompt: str) -> str:
             return json.dumps(
                 {
-                    "name": "Hadil",
+                    "name": "John Doe",
                     "title": "Ingenieur IA",
                     "experience_level": "Junior",
                     "years_experience": 1,

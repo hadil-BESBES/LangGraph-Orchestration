@@ -321,7 +321,7 @@ def test_profile_relevance_score_uses_target_roles() -> None:
     from job_match_agent.models import JobOffer
 
     profile = CandidateProfile(
-        name="Hadil",
+        name="John Doe",
         title="Engineer",
         target_roles=["AI Engineer", "Backend Developer"],
         years_experience=2,
@@ -350,7 +350,7 @@ def test_stage1_word_boundaries_and_synonyms() -> None:
     from job_match_agent.models import JobOffer
 
     profile = CandidateProfile(
-        name="Hadil",
+        name="John Doe",
         title="AI Engineer",
         experience_level="Junior",
         years_experience=2,
@@ -569,7 +569,7 @@ def test_france_travail_job_source_oauth_caching_206_204_and_missing_creds() -> 
     assert source.config_hint() == "ready (configured)"
 
     profile = CandidateProfile(
-        name="Hadil",
+        name="John Doe",
         title="AI Engineer",
         target_roles=["AI Engineer"],
         experience_level="Junior",
@@ -665,7 +665,7 @@ def test_adzuna_job_source_normalizes_fr_payload_and_checks_creds() -> None:
     assert "country=fr" in source.config_hint()
 
     profile = CandidateProfile(
-        name="Hadil",
+        name="John Doe",
         title="AI Engineer",
         target_roles=["Data Scientist"],
         experience_level="Junior",

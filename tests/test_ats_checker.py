@@ -17,9 +17,9 @@ from job_match_agent.graph import build_agent_tools
 from job_match_agent.models import JobOffer, LLMSettings
 
 _STRONG_CV_TEXT = """
-Hadil Besbes
-hadil.besbes@example.com | +33 6 12 34 56 78 | https://linkedin.com/in/hadil
-https://github.com/hadil-BESBES
+John Doe
+john.doe@example.com | +33 6 12 34 56 78 | https://linkedin.com/in/johndoe
+https://github.com/johndoe
 
 Summary
 AI Engineer with 3+ years building Python, FastAPI, Pydantic, and LangGraph systems.
@@ -291,7 +291,7 @@ def test_ats_line_based_sections_and_layout_risk_heuristics() -> None:
     assert len(para_report.missing_sections) == 5
 
     multicolumn_cv = (
-        "Hadil Besbes      hadil@example.com\n"
+        "John Doe      john.doe@example.com\n"
         "Paris, France     +33 6 12 34 56 78\n"
         "Summary           Skills\n"
         "AI Engineer       Python, FastAPI, Docker\n"
@@ -317,7 +317,7 @@ def test_ats_line_based_sections_and_layout_risk_heuristics() -> None:
     )
 
     table_cv = (
-        "Hadil Besbes\nhadil@example.com | +33 6 12 34 56 78\n"
+        "John Doe\njohn.doe@example.com | +33 6 12 34 56 78\n"
         "Experience\n"
         "| 2023-2025 | AI Engineer | TechCorp |\n"
         "| 2022-2023 | Backend Dev | DataLab |\n"
