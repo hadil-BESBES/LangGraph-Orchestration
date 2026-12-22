@@ -24,7 +24,7 @@
 
 ## Reusable Skills Index
 
-Activate the corresponding skill in `.agents/skills/` (or `~/.gemini/config/skills/`) whenever performing these workflows:
+Activate the corresponding skill in `.agents/skills/` whenever performing these workflows:
 
 - **GitOps & PR workflow**: `git-ops`
 - **Secret scanning & pre-commit setup**: `git-precommit-leaks`
