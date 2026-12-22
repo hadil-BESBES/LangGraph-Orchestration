@@ -492,3 +492,243 @@ def test_multi_source_aggregator_fetches_concurrently_and_deterministically() ->
     assert jobs[0].source == "src_a"
     assert aggregator.last_source_counts == {"src_a": 1, "src_b": 1}
     assert aggregator.last_errors == []
+
+
+def test_france_travail_job_source_oauth_caching_206_204_and_missing_creds() -> None:
+    """FranceTravailJobSource should cache OAuth2 tokens and normalize FR payloads."""
+    from job_match_agent.job_source import FranceTravailJobSource
+
+    unconfigured = FranceTravailJobSource(client_id="", client_secret="")
+    assert not unconfigured.is_configured()
+    assert "FRANCE_TRAVAIL_CLIENT_ID" in unconfigured.config_hint()
+    with pytest.raises(ValueError, match="FRANCE_TRAVAIL_CLIENT_ID"):
+        unconfigured.fetch_jobs(keyword="IA")
+
+    token_calls = 0
+    search_calls = 0
+    seen_params: list[dict[str, str]] = []
+    return_204 = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal token_calls, search_calls
+        if request.method == "POST":
+            token_calls += 1
+            return httpx.Response(
+                200, json={"access_token": "ft-demo-token", "expires_in": 1499}
+            )
+        search_calls += 1
+        assert request.headers.get("Authorization") == "Bearer ft-demo-token"
+        seen_params.append(dict(request.url.params))
+        if return_204:
+            return httpx.Response(204)
+        return httpx.Response(
+            206,
+            json={
+                "resultats": [
+                    {
+                        "id": "123ABCD",
+                        "intitule": "Ingénieur IA / Python (H/F)",
+                        "description": (
+                            "<p>Développer des agents LLM en télétravail.</p>"
+                        ),
+                        "entreprise": {"nom": "HexaAI"},
+                        "lieuTravail": {"libelle": "75 - Paris"},
+                        "typeContrat": "CDI",
+                        "natureContrat": "Contrat travail",
+                        "experienceExigee": "D",
+                        "secteurActiviteLibelle": "Informatique",
+                        "competences": [{"libelle": "Python"}, {"libelle": "NLP"}],
+                        "origineOffre": {
+                            "urlOrigine": "https://example.fr/offres/123ABCD"
+                        },
+                    },
+                    {
+                        "id": "456EFGH",
+                        "intitule": "Alternance Data Science",
+                        "description": "Mission ML hybride à Lyon.",
+                        "entreprise": {},
+                        "lieuTravail": {"libelle": "69 - Lyon"},
+                        "typeContrat": "CDD",
+                        "natureContrat": "Contrat d'apprentissage",
+                        "experienceExigee": "S",
+                        "romeLibelle": "Data Science",
+                        "competences": [],
+                        "origineOffre": {},
+                    },
+                ]
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    source = FranceTravailJobSource(
+        http_client=client,
+        client_id="demo-id",
+        client_secret="demo-secret",
+    )
+    assert source.is_configured()
+    assert source.config_hint() == "ready (configured)"
+
+    profile = CandidateProfile(
+        name="Hadil",
+        title="AI Engineer",
+        target_roles=["AI Engineer"],
+        experience_level="Junior",
+        years_experience=1,
+        skills=["Python", "NLP"],
+        contract_types=["CDI", "Stage"],
+        preferred_locations=["Paris"],
+    )
+    offers = source.fetch_jobs(profile=profile, limit=5)
+    assert len(offers) == 2
+    assert token_calls == 1
+    assert search_calls == 1
+    assert seen_params[0]["motsCles"] == "AI Engineer"
+    assert seen_params[0]["typeContrat"] == "CDI"
+
+    by_id = {offer.id: offer for offer in offers}
+    cdi_offer = by_id["francetravail-123ABCD"]
+    assert cdi_offer.company == "HexaAI"
+    assert cdi_offer.location == "75 - Paris"
+    assert cdi_offer.contract_type == "CDI"
+    assert cdi_offer.experience_level == "Junior"
+    assert cdi_offer.work_mode == "Remote"
+    assert cdi_offer.required_skills == ["Python", "NLP"]
+    assert cdi_offer.url == "https://example.fr/offres/123ABCD"
+    assert cdi_offer.source == "francetravail"
+
+    alt_offer = by_id["francetravail-456EFGH"]
+    assert alt_offer.company == "Confidential (France Travail)"
+    assert alt_offer.contract_type == "Alternance"
+    assert alt_offer.experience_level == "Mid-Level"
+    assert alt_offer.work_mode == "Hybrid"
+    assert "456EFGH" in (alt_offer.url or "")
+
+    # Second call reuses cached OAuth2 token and handles HTTP 204 cleanly
+    return_204 = True
+    assert source.fetch_jobs(keyword="rust", limit=5) == []
+    assert token_calls == 1
+    assert search_calls == 2
+
+
+def test_adzuna_job_source_normalizes_fr_payload_and_checks_creds() -> None:
+    """AdzunaJobSource should normalize FR/EU results and require app credentials."""
+    from job_match_agent.job_source import AdzunaJobSource
+
+    unconfigured = AdzunaJobSource(app_id="", app_key="", country="fr")
+    assert not unconfigured.is_configured()
+    assert "ADZUNA_APP_ID" in unconfigured.config_hint()
+    with pytest.raises(ValueError, match="ADZUNA_APP_ID"):
+        unconfigured.fetch_jobs(keyword="python")
+
+    seen_url: list[str] = []
+    seen_params: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_url.append(str(request.url).split("?", 1)[0])
+        seen_params.append(dict(request.url.params))
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "id": "998877",
+                        "title": "<b>Développeur Python IA</b>",
+                        "description": "<p>Poste CDI hybride à Paris.</p>",
+                        "company": {"display_name": "ParisLab"},
+                        "location": {"display_name": "Paris, Île-de-France"},
+                        "contract_type": "permanent",
+                        "category": {"label": "IT Jobs"},
+                        "redirect_url": "https://www.adzuna.fr/land/ad/998877",
+                    },
+                    {
+                        "id": "112233",
+                        "title": "Data Analyst",
+                        "description": "Mission CDD en télétravail.",
+                        "company": {"display_name": "DataFR"},
+                        "location": {"display_name": "Lyon"},
+                        "contract_type": "contract",
+                        "category": {"label": "Analytics"},
+                        "redirect_url": "https://www.adzuna.fr/land/ad/112233",
+                    },
+                ]
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    source = AdzunaJobSource(
+        http_client=client,
+        app_id="adz-id",
+        app_key="adz-key",
+        country="fr",
+    )
+    assert source.is_configured()
+    assert "country=fr" in source.config_hint()
+
+    profile = CandidateProfile(
+        name="Hadil",
+        title="AI Engineer",
+        target_roles=["Data Scientist"],
+        experience_level="Junior",
+        years_experience=1,
+        skills=["Python"],
+        contract_types=["CDI"],
+        preferred_locations=["Remote", "Paris"],
+    )
+    offers = source.fetch_jobs(profile=profile, limit=5)
+    assert seen_url[0] == "https://api.adzuna.com/v1/api/jobs/fr/search/1"
+    assert seen_params[0]["what"] == "Data Scientist"
+    assert seen_params[0]["where"] == "Paris"
+    assert seen_params[0]["app_id"] == "adz-id"
+    assert seen_params[0]["app_key"] == "adz-key"
+
+    by_id = {offer.id: offer for offer in offers}
+    cdi = by_id["adzuna-fr-998877"]
+    assert cdi.title == "Développeur Python IA"
+    assert "<b>" not in cdi.title
+    assert cdi.company == "ParisLab"
+    assert cdi.contract_type == "CDI"
+    assert cdi.work_mode == "Hybrid"
+    assert cdi.source == "adzuna"
+
+    cdd = by_id["adzuna-fr-112233"]
+    assert cdd.contract_type == "CDD"
+    assert cdd.work_mode == "Remote"
+
+
+def test_aggregator_auto_enables_configured_fr_eu_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """from_names(['all']) should include auth sources only when keys are set."""
+    import job_match_agent.job_source as js_module
+
+    monkeypatch.setattr(js_module, "load_dotenv", lambda **kwargs: False)
+    for var in (
+        "FRANCE_TRAVAIL_CLIENT_ID",
+        "FRANCE_TRAVAIL_CLIENT_SECRET",
+        "ADZUNA_APP_ID",
+        "ADZUNA_APP_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    zero_key_agg = MultiSourceJobAggregator.from_names(["all"])
+    names_no_keys = [s.source_name for s in zero_key_agg.sources]
+    assert len(names_no_keys) == 5
+    assert "francetravail" not in names_no_keys
+    assert "adzuna" not in names_no_keys
+
+    # Explicit request without creds surfaces a clear setup warning
+    explicit_ft = MultiSourceJobAggregator.from_names(["francetravail"])
+    assert explicit_ft.fetch_jobs(keyword="python", limit=2) == []
+    assert len(explicit_ft.last_errors) == 1
+    assert "FRANCE_TRAVAIL_CLIENT_ID" in explicit_ft.last_errors[0]
+
+    monkeypatch.setenv("FRANCE_TRAVAIL_CLIENT_ID", "ft-id")
+    monkeypatch.setenv("FRANCE_TRAVAIL_CLIENT_SECRET", "ft-secret")
+    monkeypatch.setenv("ADZUNA_APP_ID", "adz-id")
+    monkeypatch.setenv("ADZUNA_APP_KEY", "adz-key")
+
+    full_agg = MultiSourceJobAggregator.from_names(["all"])
+    names_with_keys = [s.source_name for s in full_agg.sources]
+    assert len(names_with_keys) == 7
+    assert "francetravail" in names_with_keys
+    assert "adzuna" in names_with_keys

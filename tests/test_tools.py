@@ -72,6 +72,10 @@ def test_list_job_sources_and_search_job_offers_skip_llm() -> None:
 
     sources_payload = tools["list_job_sources"].invoke({})
     assert "arbeitnow" in sources_payload["sources"]
+    assert "francetravail" in sources_payload["sources"]
+    assert "adzuna" in sources_payload["sources"]
+    assert "francetravail" in sources_payload["source_status"]
+    assert "adzuna" in sources_payload["source_status"]
     assert sources_payload["llm_config"]["api_key"] == "sk-***"
     assert len(sources_payload["tools"]) == 11
 

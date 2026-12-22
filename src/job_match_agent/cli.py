@@ -283,8 +283,9 @@ class JobAgentCLI:
             type=str,
             default="all",
             help=(
-                "Comma-separated free job APIs for --live: "
-                "all, arbeitnow, remotive, jobicy, himalayas, remoteok."
+                "Comma-separated job APIs for --live: "
+                "all, arbeitnow, remotive, jobicy, himalayas, remoteok, "
+                "francetravail, adzuna."
             ),
         )
         match_parser.add_argument(

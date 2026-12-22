@@ -541,7 +541,7 @@ def test_mermaid_topology_and_cli_agents_graph_chat(
     assert "Your CandidateProfile is ready!" not in menu
     for expected_line in (
         "Job Discovery:",
-        "Browse live job offers across the 5 free boards",
+        "Browse live job offers across supported boards",
         "Job Matching:",
         "Match & score job offers against your profile",
         "Candidate Profile:",

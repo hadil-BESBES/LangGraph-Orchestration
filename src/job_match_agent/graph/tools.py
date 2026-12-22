@@ -53,7 +53,8 @@ TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
         name="search_job_offers",
         description=(
             "Retrieval and Stage-1 pre-ranking only. Fetches job offers from "
-            "local JSON or the 5 free live APIs without calling the LLM."
+            "local JSON or live APIs (5 zero-key global boards + optional "
+            "France Travail & Adzuna FR/EU) without calling the LLM."
         ),
         uses_llm=False,
     ),
@@ -366,6 +367,10 @@ def build_agent_tools(
             }
         return {
             "sources": list(MultiSourceJobAggregator.SOURCE_REGISTRY),
+            "source_status": {
+                name: cls().config_hint()
+                for name, cls in MultiSourceJobAggregator.SOURCE_REGISTRY.items()
+            },
             "llm_config": {
                 "base_url": active_settings.base_url,
                 "api_key": active_settings.masked_api_key(),
@@ -388,14 +393,15 @@ def build_agent_tools(
         """Fetch and Stage-1 pre-rank job offers without calling an LLM.
 
         Supported live job boards: ``arbeitnow``, ``remotive``, ``jobicy``,
-        ``himalayas``, ``remoteok``, or ``"all"``.
+        ``himalayas``, ``remoteok``, ``francetravail`` (OAuth2), ``adzuna``
+        (FR/EU key), or ``"all"``.
 
         Args:
             live: When ``True``, query free public job boards; else read local
                 JSON.
             sources: Comma-separated supported live board names (``arbeitnow``,
-                ``remotive``, ``jobicy``, ``himalayas``, ``remoteok``) or
-                ``"all"``.
+                ``remotive``, ``jobicy``, ``himalayas``, ``remoteok``,
+                ``francetravail``, ``adzuna``) or ``"all"``.
             jobs_path: Path to local job offers JSON when ``live=False``.
             profile_path: Optional candidate profile JSON path for pre-ranking.
             keyword: Optional keyword filter applied to fetched job offers.

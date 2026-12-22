@@ -1,9 +1,11 @@
-"""Job offer and candidate profile loaders (local files and 5 free public APIs)."""
+"""Job offer and candidate profile loaders (local, 5 zero-key & 2 FR/EU APIs)."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import httpx
+from dotenv import load_dotenv
 
 from job_match_agent.models import CandidateProfile, JobOffer
 
@@ -311,17 +314,39 @@ class JsonJobSource:
         return jobs
 
 
+def _infer_work_mode(text: str) -> str:
+    """Infer work arrangement (``Remote``, ``Hybrid``, or ``On-site / Hybrid``).
+
+    Args:
+        text: Offer title, location, and/or description text.
+
+    Returns:
+        Canonical inferred work-mode string.
+    """
+    if _contains_term(text, "hybride") or _contains_term(text, "hybrid"):
+        return "Hybrid"
+    if (
+        _contains_term(text, "télétravail")
+        or _contains_term(text, "teletravail")
+        or _contains_term(text, "remote")
+    ):
+        return "Remote"
+    return "On-site / Hybrid"
+
+
 class BaseJobSource(ABC):
-    """Abstract base class for free no-key public job API sources.
+    """Abstract base class for public job API sources.
 
     Attributes:
         source_name (str): Canonical lowercase identifier for the job board.
         default_api_url (str): Default public API endpoint URL.
+        requires_auth (bool): Whether this source requires API credentials.
         api_url (str): Active endpoint URL used for fetching postings.
     """
 
     source_name: str = "unknown"
     default_api_url: str = ""
+    requires_auth: bool = False
 
     def __init__(
         self,
@@ -336,6 +361,22 @@ class BaseJobSource(ABC):
         """
         self._http_client = http_client
         self.api_url = api_url or self.default_api_url
+
+    def is_configured(self) -> bool:
+        """Return whether required credentials for this source are available.
+
+        Returns:
+            ``True`` for zero-key sources or when required keys are configured.
+        """
+        return True
+
+    def config_hint(self) -> str:
+        """Return a short setup/status string describing source readiness.
+
+        Returns:
+            Human-readable readiness status or environment variable hint.
+        """
+        return "ready (no key)"
 
     def _get_json(self, url: str, params: dict[str, str] | None = None) -> object:
         """Execute an HTTP GET request and return parsed JSON.
@@ -750,8 +791,476 @@ class RemoteOKJobSource(BaseJobSource):
         return self._filter_and_rank(offers, keyword, profile, limit)
 
 
+class FranceTravailJobSource(BaseJobSource):
+    """Fetch official French job offers via France Travail API v2 (OAuth2)."""
+
+    source_name = "francetravail"
+    requires_auth = True
+    default_api_url = (
+        "https://api.francetravail.io/partenaire/offresdemploi/v2/offres/search"
+    )
+    default_token_url = (
+        "https://entreprise.francetravail.fr/connexion/oauth2/access_token"
+        "?realm=/partenaire"
+    )
+    default_scope = "api_offresdemploiv2 o2dsoffre"
+
+    _EXPERIENCE_MAP: dict[str, str] = {
+        "D": "Junior",
+        "S": "Mid-Level",
+        "E": "Senior",
+    }
+    _CONTRACT_CODES: frozenset[str] = frozenset({"CDI", "CDD", "MIS", "LIB"})
+
+    def __init__(
+        self,
+        http_client: httpx.Client | None = None,
+        api_url: str | None = None,
+        token_url: str | None = None,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        scope: str | None = None,
+    ) -> None:
+        """Initialize France Travail source with optional explicit credentials.
+
+        Args:
+            http_client: Optional pre-configured ``httpx.Client`` instance.
+            api_url: Optional search endpoint override.
+            token_url: Optional OAuth2 token endpoint override.
+            client_id: Optional client ID (defaults to ``FRANCE_TRAVAIL_CLIENT_ID``).
+            client_secret: Optional client secret (defaults to
+                ``FRANCE_TRAVAIL_CLIENT_SECRET``).
+            scope: Optional OAuth2 scope string.
+        """
+        super().__init__(http_client=http_client, api_url=api_url)
+        if client_id is None or client_secret is None:
+            load_dotenv(override=False)
+        self.token_url = token_url or self.default_token_url
+        self.client_id = (
+            client_id
+            if client_id is not None
+            else os.environ.get("FRANCE_TRAVAIL_CLIENT_ID", "").strip()
+        )
+        self.client_secret = (
+            client_secret
+            if client_secret is not None
+            else os.environ.get("FRANCE_TRAVAIL_CLIENT_SECRET", "").strip()
+        )
+        self.scope = scope or self.default_scope
+        self._access_token: str | None = None
+        self._token_expires_at: float = 0.0
+
+    def is_configured(self) -> bool:
+        """Return True when both France Travail OAuth2 credentials are set.
+
+        Returns:
+            ``True`` if ``client_id`` and ``client_secret`` are non-empty.
+        """
+        return bool(self.client_id and self.client_secret)
+
+    def config_hint(self) -> str:
+        """Return configuration status or required environment variable names.
+
+        Returns:
+            Readiness status string safe for terminal/tool display.
+        """
+        if self.is_configured():
+            return "ready (configured)"
+        return "set FRANCE_TRAVAIL_CLIENT_ID & FRANCE_TRAVAIL_CLIENT_SECRET"
+
+    def _get_access_token(self, client: httpx.Client) -> str:
+        """Fetch or reuse a cached OAuth2 ``client_credentials`` bearer token.
+
+        Args:
+            client: Active ``httpx.Client`` instance.
+
+        Returns:
+            Valid OAuth2 access token string.
+
+        Raises:
+            ValueError: If the token endpoint omits ``access_token``.
+        """
+        if self._access_token and time.monotonic() < self._token_expires_at - 30:
+            return self._access_token
+
+        response = client.post(
+            self.token_url,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data={
+                "grant_type": "client_credentials",
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+                "scope": self.scope,
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+        token = (
+            str(payload.get("access_token") or "").strip()
+            if isinstance(payload, dict)
+            else ""
+        )
+        if not token:
+            raise ValueError("France Travail token response missing access_token.")
+        raw_expires = payload.get("expires_in", 1499)
+        expires_in = (
+            float(raw_expires) if isinstance(raw_expires, (int, float)) else 1499.0
+        )
+        self._access_token = token
+        self._token_expires_at = time.monotonic() + max(60.0, expires_in)
+        return token
+
+    def fetch_jobs(
+        self,
+        keyword: str | None = None,
+        profile: CandidateProfile | None = None,
+        limit: int = 5,
+    ) -> list[JobOffer]:
+        """Fetch, normalize, and pre-rank French offers from France Travail v2.
+
+        Args:
+            keyword: Optional keyword query (``motsCles``).
+            profile: Optional candidate profile supplying fallback query,
+                contracts, and Stage-1 ranking criteria.
+            limit: Maximum number of offers to return.
+
+        Returns:
+            Normalized and pre-ranked ``JobOffer`` postings from France Travail.
+
+        Raises:
+            ValueError: If France Travail OAuth2 credentials are missing.
+        """
+        if not self.is_configured():
+            raise ValueError(
+                "France Travail credentials not configured. Set "
+                "FRANCE_TRAVAIL_CLIENT_ID and FRANCE_TRAVAIL_CLIENT_SECRET in .env "
+                "(free account at https://francetravail.io)."
+            )
+
+        params: dict[str, str] = {"range": "0-49"}
+        search_query = (
+            keyword.strip()
+            if keyword and keyword.strip()
+            else (
+                (profile.target_roles[0] if profile.target_roles else profile.title)
+                if profile is not None
+                else ""
+            )
+        )
+        if search_query:
+            params["motsCles"] = search_query
+
+        if profile is not None and profile.contract_types:
+            ft_codes = [
+                code.strip().upper()
+                for code in profile.contract_types
+                if code.strip().upper() in self._CONTRACT_CODES
+            ]
+            if ft_codes:
+                params["typeContrat"] = ",".join(dict.fromkeys(ft_codes))
+
+        owns_client = self._http_client is None
+        client = self._http_client or httpx.Client(
+            timeout=15.0,
+            follow_redirects=True,
+            headers={"User-Agent": "job-match-agent/0.1"},
+        )
+        try:
+            token = self._get_access_token(client)
+            response = client.get(
+                self.api_url,
+                params=params,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                },
+            )
+            if response.status_code == 204:
+                return []
+            response.raise_for_status()
+            payload = response.json()
+        finally:
+            if owns_client:
+                client.close()
+
+        items = payload.get("resultats", []) if isinstance(payload, dict) else []
+        if not isinstance(items, list):
+            return []
+
+        offers: list[JobOffer] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_id = str(item.get("id") or "").strip()
+            title = str(item.get("intitule") or "").strip()
+            description = _strip_html(str(item.get("description") or ""))
+            if not (raw_id and title and description):
+                continue
+
+            entreprise = item.get("entreprise")
+            company = (
+                str(entreprise.get("nom") or "").strip()
+                if isinstance(entreprise, dict)
+                else ""
+            ) or "Confidential (France Travail)"
+
+            lieu = item.get("lieuTravail")
+            location = (
+                str(lieu.get("libelle") or "").strip() if isinstance(lieu, dict) else ""
+            ) or "France"
+
+            nature = str(item.get("natureContrat") or "").lower()
+            if "apprentissage" in nature or "professionnalisation" in nature:
+                contract_type = "Alternance"
+            else:
+                contract_type = (
+                    str(item.get("typeContrat") or "").strip()
+                    or str(item.get("typeContratLibelle") or "").strip()
+                    or "Full-time"
+                )
+
+            exp_code = str(item.get("experienceExigee") or "").strip().upper()
+            experience_level = (
+                self._EXPERIENCE_MAP.get(exp_code)
+                or str(item.get("experienceLibelle") or "").strip()
+                or "Unspecified"
+            )
+
+            domain = (
+                str(item.get("secteurActiviteLibelle") or "").strip()
+                or str(item.get("romeLibelle") or "").strip()
+                or "Technology"
+            )
+
+            raw_skills = item.get("competences") or []
+            skills = (
+                [
+                    str(comp.get("libelle")).strip()
+                    for comp in raw_skills
+                    if isinstance(comp, dict) and str(comp.get("libelle") or "").strip()
+                ]
+                if isinstance(raw_skills, list)
+                else []
+            )
+
+            origine = item.get("origineOffre")
+            url = (
+                (
+                    (
+                        str(origine.get("urlOrigine") or "").strip()
+                        or str(origine.get("urlWeb") or "").strip()
+                    )
+                    if isinstance(origine, dict)
+                    else ""
+                )
+                or f"https://candidat.francetravail.fr/offres/recherche/detail/{raw_id}"
+            )
+
+            offers.append(
+                JobOffer(
+                    id=f"francetravail-{raw_id}",
+                    title=title,
+                    company=company,
+                    location=location,
+                    work_mode=_infer_work_mode(f"{title} {description}"),
+                    contract_type=contract_type,
+                    experience_level=experience_level,
+                    domain=domain,
+                    description=description,
+                    required_skills=skills,
+                    url=url,
+                    source=self.source_name,
+                )
+            )
+        return self._filter_and_rank(offers, keyword=None, profile=profile, limit=limit)
+
+
+class AdzunaJobSource(BaseJobSource):
+    """Fetch French and EU job offers via the Adzuna Job Search API."""
+
+    source_name = "adzuna"
+    requires_auth = True
+    default_country = "fr"
+    default_api_url = "https://api.adzuna.com/v1/api/jobs/{country}/search/1"
+
+    def __init__(
+        self,
+        http_client: httpx.Client | None = None,
+        api_url: str | None = None,
+        app_id: str | None = None,
+        app_key: str | None = None,
+        country: str | None = None,
+    ) -> None:
+        """Initialize Adzuna source with optional explicit credentials/country.
+
+        Args:
+            http_client: Optional pre-configured ``httpx.Client`` instance.
+            api_url: Optional endpoint URL override.
+            app_id: Optional Adzuna App ID (defaults to ``ADZUNA_APP_ID``).
+            app_key: Optional Adzuna App Key (defaults to ``ADZUNA_APP_KEY``).
+            country: Optional ISO country code (defaults to ``ADZUNA_COUNTRY``
+                or ``"fr"``).
+        """
+        if app_id is None or app_key is None or country is None:
+            load_dotenv(override=False)
+        self.app_id = (
+            app_id
+            if app_id is not None
+            else os.environ.get("ADZUNA_APP_ID", "").strip()
+        )
+        self.app_key = (
+            app_key
+            if app_key is not None
+            else os.environ.get("ADZUNA_APP_KEY", "").strip()
+        )
+        raw_country = (
+            country
+            if country is not None
+            else os.environ.get("ADZUNA_COUNTRY", self.default_country)
+        )
+        self.country = raw_country.strip().lower() or self.default_country
+        resolved_url = api_url or self.default_api_url.format(country=self.country)
+        super().__init__(http_client=http_client, api_url=resolved_url)
+
+    def is_configured(self) -> bool:
+        """Return True when both Adzuna credentials are set.
+
+        Returns:
+            ``True`` if ``app_id`` and ``app_key`` are non-empty.
+        """
+        return bool(self.app_id and self.app_key)
+
+    def config_hint(self) -> str:
+        """Return configuration status or required environment variable names.
+
+        Returns:
+            Readiness status string safe for terminal/tool display.
+        """
+        if self.is_configured():
+            return f"ready (configured, country={self.country})"
+        return "set ADZUNA_APP_ID & ADZUNA_APP_KEY (optional ADZUNA_COUNTRY=fr)"
+
+    def fetch_jobs(
+        self,
+        keyword: str | None = None,
+        profile: CandidateProfile | None = None,
+        limit: int = 5,
+    ) -> list[JobOffer]:
+        """Fetch, normalize, and pre-rank FR/EU offers from Adzuna.
+
+        Args:
+            keyword: Optional search keyword (``what``).
+            profile: Optional candidate profile supplying fallback query,
+                location (``where``), and Stage-1 ranking criteria.
+            limit: Maximum number of offers to return.
+
+        Returns:
+            Normalized and pre-ranked ``JobOffer`` postings from Adzuna.
+
+        Raises:
+            ValueError: If Adzuna API credentials are missing.
+        """
+        if not self.is_configured():
+            raise ValueError(
+                "Adzuna credentials not configured. Set ADZUNA_APP_ID and "
+                "ADZUNA_APP_KEY in .env (free tier at https://developer.adzuna.com)."
+            )
+
+        params: dict[str, str] = {
+            "app_id": self.app_id,
+            "app_key": self.app_key,
+            "results_per_page": "50",
+            "content-type": "application/json",
+        }
+        search_query = (
+            keyword.strip()
+            if keyword and keyword.strip()
+            else (
+                (profile.target_roles[0] if profile.target_roles else profile.title)
+                if profile is not None
+                else ""
+            )
+        )
+        if search_query:
+            params["what"] = search_query
+
+        if profile is not None:
+            physical_locs = [
+                loc.strip()
+                for loc in profile.preferred_locations
+                if loc.strip() and loc.strip().lower() != "remote"
+            ]
+            if physical_locs:
+                params["where"] = physical_locs[0]
+
+        payload = self._get_json(self.api_url, params=params)
+        items = payload.get("results", []) if isinstance(payload, dict) else []
+        if not isinstance(items, list):
+            return []
+
+        offers: list[JobOffer] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_id = str(item.get("id") or "").strip()
+            title = _strip_html(str(item.get("title") or ""))
+            description = _strip_html(str(item.get("description") or ""))
+            if not (raw_id and title and description):
+                continue
+
+            company_obj = item.get("company")
+            company = (
+                str(company_obj.get("display_name") or "").strip()
+                if isinstance(company_obj, dict)
+                else ""
+            ) or "Unspecified"
+
+            loc_obj = item.get("location")
+            location = (
+                str(loc_obj.get("display_name") or "").strip()
+                if isinstance(loc_obj, dict)
+                else ""
+            ) or self.country.upper()
+
+            raw_contract = str(item.get("contract_type") or "").strip().lower()
+            if raw_contract == "permanent":
+                contract_type = "CDI"
+            elif raw_contract == "contract":
+                contract_type = "CDD"
+            else:
+                contract_type = (
+                    str(item.get("contract_type") or "").strip()
+                    or str(item.get("contract_time") or "").strip()
+                    or "Full-time"
+                )
+
+            cat_obj = item.get("category")
+            domain = (
+                str(cat_obj.get("label") or "").strip()
+                if isinstance(cat_obj, dict)
+                else ""
+            ) or "Technology"
+
+            offers.append(
+                JobOffer(
+                    id=f"adzuna-{self.country}-{raw_id}",
+                    title=title,
+                    company=company,
+                    location=location,
+                    work_mode=_infer_work_mode(f"{title} {location} {description}"),
+                    contract_type=contract_type,
+                    domain=domain,
+                    description=description,
+                    required_skills=[],
+                    url=item.get("redirect_url"),
+                    source=self.source_name,
+                )
+            )
+        return self._filter_and_rank(offers, keyword=None, profile=profile, limit=limit)
+
+
 class MultiSourceJobAggregator:
-    """Aggregate, deduplicate, and pre-rank jobs across multiple free public APIs.
+    """Aggregate, deduplicate, and pre-rank jobs across global & FR/EU APIs.
 
     Attributes:
         sources (list[BaseJobSource]): Configured job source instances to query.
@@ -765,20 +1274,29 @@ class MultiSourceJobAggregator:
         "jobicy": JobicyJobSource,
         "himalayas": HimalayasJobSource,
         "remoteok": RemoteOKJobSource,
+        "francetravail": FranceTravailJobSource,
+        "adzuna": AdzunaJobSource,
     }
 
     def __init__(self, sources: Sequence[BaseJobSource] | None = None) -> None:
-        """Initialize the aggregator with all 5 free sources or a custom subset.
+        """Initialize the aggregator with active sources or a custom subset.
+
+        When ``sources`` is omitted, includes all zero-key sources plus any
+        auth-backed sources (such as France Travail or Adzuna) whose credentials
+        are configured in the environment.
 
         Args:
-            sources: Optional sequence of ``BaseJobSource`` instances. Defaults to
-                all sources registered in ``SOURCE_REGISTRY``.
+            sources: Optional sequence of ``BaseJobSource`` instances.
         """
-        self.sources: list[BaseJobSource] = (
-            list(sources)
-            if sources is not None
-            else [cls() for cls in self.SOURCE_REGISTRY.values()]
-        )
+        if sources is not None:
+            self.sources: list[BaseJobSource] = list(sources)
+        else:
+            candidates = [cls() for cls in self.SOURCE_REGISTRY.values()]
+            self.sources = [
+                src
+                for src in candidates
+                if not src.requires_auth or src.is_configured()
+            ]
         self.last_errors: list[str] = []
         self.last_source_counts: dict[str, int] = {}
 
@@ -852,7 +1370,7 @@ class MultiSourceJobAggregator:
         if len(self.sources) <= 1:
             results = [_fetch_one(source) for source in self.sources]
         else:
-            max_workers = min(len(self.sources), 5)
+            max_workers = min(len(self.sources), 7)
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = [
                     executor.submit(_fetch_one, source) for source in self.sources
