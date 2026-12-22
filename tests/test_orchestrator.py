@@ -418,3 +418,141 @@ def test_evaluation_critic_detects_skill_overlap() -> None:
     verdict = critic.evaluate(_sample_profile(), result.job, result)
     assert not verdict.passed
     assert "python" in verdict.feedback.lower()
+
+
+def test_evaluation_critic_enforces_grounding_dealbreakers_and_seniority() -> None:
+    """EvaluationCritic should catch hallucinations, false missing, and mismatches."""
+    from job_match_agent.models import ExperienceEntry
+
+    profile = CandidateProfile(
+        name="Alex",
+        title="AI Engineer",
+        experience_level="Junior",
+        years_experience=2,
+        skills=["Python", "Pydantic", "LangGraph"],
+        contract_types=["CDI"],
+        certifications=["AWS Certified Cloud Practitioner"],
+        excluded_terms=["unpaid"],
+        experiences=[
+            ExperienceEntry(
+                role="Backend Intern",
+                company="StartupCo",
+                highlights=["Deployed FastAPI microservices with Docker."],
+            )
+        ],
+    )
+    critic = EvaluationCritic()
+
+    # Hallucinated matching skill + skill already in profile.skills marked missing
+    ungrounded_result = JobMatchResult(
+        job=JobOffer(
+            id="g-1",
+            title="AI Engineer",
+            company="TestCo",
+            description="Build AI services.",
+        ),
+        score=70,
+        matching_skills=["Kubernetes", "Python"],
+        missing_skills=["Pydantic"],
+        tailored_pitch="Strong fit for Python and Pydantic workflows.",
+    )
+    verdict = critic.evaluate(profile, ungrounded_result.job, ungrounded_result)
+    assert not verdict.passed
+    assert any("Kubernetes" in issue for issue in verdict.issues)
+    assert any("Pydantic" in issue for issue in verdict.issues)
+
+    # Valid skills evidenced via experience highlights and certifications should pass
+    grounded_result = JobMatchResult(
+        job=JobOffer(
+            id="g-2",
+            title="Junior AI Engineer",
+            company="TestCo",
+            experience_level="Junior",
+            description="Build FastAPI & Docker apps.",
+        ),
+        score=82,
+        matching_skills=["Python", "Docker", "AWS Certified Cloud Practitioner"],
+        missing_skills=["Rust"],
+        tailored_pitch="Strong Python and Docker experience.",
+    )
+    assert critic.evaluate(profile, grounded_result.job, grounded_result).passed
+
+    # Excluded term dealbreaker with score >= 75 should fail
+    dealbreaker_result = JobMatchResult(
+        job=JobOffer(
+            id="g-3",
+            title="Junior AI Engineer",
+            company="FreeWork",
+            description="Unpaid internship using Python.",
+        ),
+        score=80,
+        matching_skills=["Python"],
+        missing_skills=[],
+        tailored_pitch="Great Python match.",
+    )
+    db_verdict = critic.evaluate(profile, dealbreaker_result.job, dealbreaker_result)
+    assert not db_verdict.passed
+    assert any("unpaid" in issue.lower() for issue in db_verdict.issues)
+
+    # >=2-tier seniority gap with score >= 85 should fail
+    seniority_result = JobMatchResult(
+        job=JobOffer(
+            id="g-4",
+            title="Staff AI Engineer",
+            company="BigTech",
+            experience_level="Staff",
+            description="Lead AI architecture in Python.",
+        ),
+        score=90,
+        matching_skills=["Python"],
+        missing_skills=[],
+        tailored_pitch="Strong Python foundation.",
+    )
+    sr_verdict = critic.evaluate(profile, seniority_result.job, seniority_result)
+    assert not sr_verdict.passed
+    assert any("seniority gap" in issue.lower() for issue in sr_verdict.issues)
+
+
+def test_worker_subgraph_retries_on_ungrounded_matching_skills() -> None:
+    """Worker subgraph should retry when EvaluationCritic flags hallucinated skills."""
+    llm = _SequencedFakeLLM(
+        {
+            "GroundedCo": [
+                json.dumps(
+                    {
+                        "score": 84,
+                        "matching_skills": ["Rust", "Python"],
+                        "missing_skills": [],
+                        "criteria_alignment": "Looks good.",
+                        "tailored_pitch": "Strong Python and Rust background.",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "score": 78,
+                        "matching_skills": ["Python"],
+                        "missing_skills": ["Rust"],
+                        "criteria_alignment": "Strong Python fit, missing Rust.",
+                        "tailored_pitch": "Strong Python and LangGraph background.",
+                    }
+                ),
+            ]
+        }
+    )
+    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    final_state = orchestrator.run(
+        {
+            "mode": "compare",
+            "profile": _sample_profile(),
+            "offer_text": "Python and Rust engineer.",
+            "offer_overrides": {"title": "AI Engineer", "company": "GroundedCo"},
+            "max_retries": 2,
+            "enable_hitl": False,
+        },
+        thread_id="test-grounding-retry",
+    )
+    ranked = final_state["ranked_results"]
+    assert len(ranked) == 1
+    assert ranked[0].evaluation_attempts == 2
+    assert ranked[0].matching_skills == ["Python"]
+    assert "Rust" in llm.calls[1]

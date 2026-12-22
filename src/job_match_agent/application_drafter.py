@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
+from job_match_agent.job_source import _matches_any_synonym
 from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
 from job_match_agent.models import (
     ApplicationDraftPayload,
@@ -24,6 +26,10 @@ _PLACEHOLDER_TOKENS: tuple[str, ...] = (
     "<company",
     "todo",
     "insert here",
+)
+_YEARS_CLAIM_RE = re.compile(
+    r"\b(\d{1,2})\+?\s+years?\s+(?:of\s+)?(?:[\w\s]{0,20}\s+)?experience\b",
+    re.IGNORECASE,
 )
 
 
@@ -74,7 +80,6 @@ class DraftCritic:
         Returns:
             A ``CritiqueVerdict`` indicating pass/fail status and retry feedback.
         """
-        del profile
         issues: list[str] = []
 
         combined = "\n".join(
@@ -107,14 +112,35 @@ class DraftCritic:
                 "linkedin_message must be concise and complete (20-500 characters)."
             )
 
+        draft_body = f"{draft.cover_letter}\n{draft.recruiter_email}"
         company = job.company.strip().lower()
         if company and company != "provided company":
-            body = f"{draft.cover_letter}\n{draft.recruiter_email}".lower()
-            if company not in body:
+            if company not in draft_body.lower():
                 issues.append(
                     f"Mention the target company '{job.company}' explicitly in the "
                     "cover_letter or recruiter_email."
                 )
+
+        anchors = [*profile.skills, *profile.target_roles, profile.title]
+        if any(a.strip() for a in anchors) and not any(
+            _matches_any_synonym(draft_body, anchor)
+            for anchor in anchors
+            if anchor.strip()
+        ):
+            issues.append(
+                "Ground the draft in at least one verified skill or role from "
+                "candidate_profile inside cover_letter or recruiter_email."
+            )
+
+        for match in _YEARS_CLAIM_RE.finditer(draft_body):
+            claimed_years = int(match.group(1))
+            if claimed_years > profile.years_experience + 2:
+                issues.append(
+                    f"Claimed {claimed_years} years of experience exceeds "
+                    f"candidate_profile.years_experience "
+                    f"({profile.years_experience})."
+                )
+                break
 
         if issues:
             feedback = "Revise the application draft to resolve: " + " | ".join(issues)
@@ -123,7 +149,7 @@ class DraftCritic:
         return CritiqueVerdict(
             passed=True,
             issues=[],
-            feedback="Passed placeholder, length, and company-grounding checks.",
+            feedback=("Passed placeholder, length, grounding, and experience checks."),
         )
 
 

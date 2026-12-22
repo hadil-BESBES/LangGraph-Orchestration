@@ -257,3 +257,39 @@ def test_cli_match_live_uses_multi_source_aggregator(
     rendered = console.export_text()
     assert "RemotiveAI" in rendered
     assert "remotive" in rendered
+
+
+def test_job_match_agent_prompt_includes_weighted_rubric_and_grounding() -> None:
+    """build_prompts should include the 100-pt rubric, anchors, and grounding rules."""
+    profile = CandidateProfile(
+        name="Alex",
+        title="AI Engineer",
+        experience_level="Junior",
+        years_experience=2,
+        skills=["Python", "LangGraph"],
+        contract_types=["CDI"],
+    )
+    job = JobOffer(
+        id="rubric-1",
+        title="Junior AI Engineer",
+        company="Acme",
+        description="Build Python agents.",
+    )
+    system_prompt, _ = JobMatchAgent(llm_client=FakeLLMClient({})).build_prompts(
+        profile, job
+    )
+    for token in (
+        "40 pts",
+        "25 pts",
+        "20 pts",
+        "15 pts",
+        "85-100",
+        "70-84",
+        "50-69",
+        "25-49",
+        "0-24",
+        "matching_skills",
+        "missing_skills",
+        "excluded_terms",
+    ):
+        assert token in system_prompt
