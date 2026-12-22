@@ -12,16 +12,18 @@ from pydantic import ValidationError
 from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph.state import OrchestrationState, WorkerEvaluationState
 from job_match_agent.job_source import (
-    _SENIORITY_RANK,
     JsonJobSource,
     MultiSourceJobAggregator,
     ProfileLoader,
-    _contains_term,
-    _infer_offer_seniority_rank,
-    _matches_any_synonym,
 )
 from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
 from job_match_agent.matcher import JobMatchAgent
+from job_match_agent.matching.text import (
+    SENIORITY_RANK,
+    contains_term,
+    infer_offer_seniority_rank,
+    matches_any_synonym,
+)
 from job_match_agent.models import (
     CandidateProfile,
     CritiqueVerdict,
@@ -96,7 +98,7 @@ class EvaluationCritic:
         ungrounded = [
             skill
             for skill in result.matching_skills
-            if skill.strip() and not _matches_any_synonym(evidence_text, skill)
+            if skill.strip() and not matches_any_synonym(evidence_text, skill)
         ]
         if ungrounded:
             issues.append(
@@ -128,7 +130,7 @@ class EvaluationCritic:
             ]
         )
         hit_excluded = [
-            term for term in profile.excluded_terms if _contains_term(offer_text, term)
+            term for term in profile.excluded_terms if contains_term(offer_text, term)
         ]
         if hit_excluded and result.score >= 75:
             issues.append(
@@ -136,8 +138,8 @@ class EvaluationCritic:
                 "in the offer: " + ", ".join(hit_excluded)
             )
 
-        offer_rank = _infer_offer_seniority_rank(job)
-        candidate_rank = _SENIORITY_RANK.get(profile.experience_level)
+        offer_rank = infer_offer_seniority_rank(job)
+        candidate_rank = SENIORITY_RANK.get(profile.experience_level)
         if (
             offer_rank is not None
             and candidate_rank is not None

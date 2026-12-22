@@ -199,3 +199,47 @@ def test_candidate_profile_aliases_structured_history_and_literals() -> None:
             years_experience=2,
             skills=["Python"],
         )
+
+    coerced = CandidateProfile.model_validate(
+        {
+            "name": "John Doe",
+            "title": "Python Engineer",
+            "years_experience": 2.6,
+            "skills": ["Python"],
+            "mobility": None,
+            "summary": None,
+            "certifications": None,
+            "work_modes": None,
+            "languages": None,
+            "experiences": [
+                {
+                    "role": "Backend Dev",
+                    "company": None,
+                    "start_date": 2021,
+                    "end_date": 2023,
+                    "highlights": None,
+                }
+            ],
+            "education": [
+                {
+                    "degree": "MSc CS",
+                    "institution": None,
+                    "graduation_year": 2022,
+                    "field_of_study": None,
+                }
+            ],
+        }
+    )
+    assert coerced.years_experience == 3
+    assert coerced.mobility == ""
+    assert coerced.summary == ""
+    assert coerced.certifications == []
+    assert coerced.work_modes == []
+    assert coerced.languages == ["English"]
+    assert coerced.experiences[0].company == ""
+    assert coerced.experiences[0].start_date == "2021"
+    assert coerced.experiences[0].end_date == "2023"
+    assert coerced.experiences[0].highlights == []
+    assert coerced.education[0].graduation_year == "2022"
+    assert coerced.education[0].institution == ""
+    assert coerced.education[0].field_of_study == ""

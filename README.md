@@ -41,7 +41,7 @@ Run it **100% locally & RGPD-friendly** with Ollama (`gemma4:e4b`), connect any 
 - **Hybrid Bilingual ATS CV Checker (`0–100%`):** Combines deterministic `pypdf` audits (extractability, length, contact signals, line-based EN/FR section headings, multi-column/table layout-risk heuristics, 84 curated + dynamic fallback offer keywords with synonym matching, works with `--no-llm`) with optional self-critiqued LLM coaching.
 - **Official MCP v2 Server (`job-search-agent`):** Exposes all 11 focused tools over `stdio` (with `stderr`-only logs) or `streamable-http` / `sse` via `uv run python mcp_server.py` or `uv run job-agent-mcp`.
 - **7 Live Job Boards (Concurrent) + DuckDuckGo Intel:** Fetches concurrently (`ThreadPoolExecutor`), cleans HTML, deduplicates, and Stage-1 pre-ranks offers (word-boundary matching, EN/FR synonyms, seniority/location scoring, `excluded_terms` penalties) across **5 zero-key global boards** (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`) plus optional **FR/EU boards** (`Adzuna` & `France Travail API v2`), and detects company tech stacks via DuckDuckGo.
-- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **121 offline `pytest` tests** in GitHub Actions CI, CLI `--api-key` log redaction, RGPD-enforced local `agent_profile` CV parsing, and `pre-commit` + `betterleaks` secret scanning.
+- **DevSecOps & Offline CI Guardrails:** `uv` lockfile, `black`, `ruff` (Google-style `D`/`DOC` docstrings), **118 offline `pytest` tests** in GitHub Actions CI + **8 opt-in live LLM accuracy evals** (`@pytest.mark.eval`), CLI `--api-key` log redaction, RGPD-enforced local `agent_profile` CV parsing, and `pre-commit` + `betterleaks` secret scanning.
 
 ---
 
@@ -135,7 +135,7 @@ Does everything look accurate? Edit any field or reply "confirm" to see actions.
 - **Hybrid Deterministic + LLM Execution:** High-frequency, objective checks (`pypdf` text/heading/contact/layout-risk extraction, 84 curated + dynamic ATS keywords, `CDI`/`CDD` normalization, word-boundary/synonym Stage-1 pre-ranking, and DuckDuckGo tech-signal detection) run deterministically at zero token cost, reserving LLM calls strictly for semantic evaluation and copywriting.
 - **Grounded, Bounded Self-Critique Loops:** Rather than trusting one-shot LLM outputs, 4 LangGraph subgraphs validate every payload against **Pydantic v2** contracts and profile-grounding critics (verifying `matching_skills`, dealbreakers, seniority gaps, and experience claims), feeding exact errors back to the generator up to `--max-retries`.
 - **RGPD / Privacy-by-Design:** Running against local Ollama keeps candidate CVs 100% on-premise with zero external PII transmission; every CLI/tool `CVProfileParser` path is routed strictly through `agent_profile`, and external job-board APIs/DuckDuckGo only ever receive search keywords or company names.
-- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **121 deterministic tests** to run in GitHub Actions CI with zero external API keys or network calls.
+- **Fast Offline CI Testability:** Injecting `SupportsJsonCompletion` and mocking HTTP/PDF boundaries allows **118 deterministic tests** to run in GitHub Actions CI with zero external API keys or network calls.
 
 ---
 
@@ -321,6 +321,8 @@ LangGraph-Orchestration/
 │   ├── job_source.py                    # Local JSON + 5 zero-key & 2 FR/EU APIs (concurrent + Stage-1 ranker)
 │   ├── offer_loader.py                  # Single-offer URL (JSON-LD/HTML), file, and text loader
 │   ├── matcher.py                       # Core job evaluation prompt & scoring logic
+│   ├── matching/                        # Public text-matching, synonym, seniority & pre-ranking helpers
+│   │   └── text.py                      # Word-boundary matching, EN/FR synonyms, Stage-1 scorer
 │   ├── application_drafter.py           # Self-critique LangGraph cover letter & outreach drafter
 │   ├── skill_gap_advisor.py             # Self-critique LangGraph CV tailoring & roadmap advisor
 │   ├── company_researcher.py            # Free DuckDuckGo HTML + Instant Answer company researcher
@@ -330,7 +332,7 @@ LangGraph-Orchestration/
 │       ├── workflow.py                  # JobMatchOrchestrator (Send fan-out + HITL + InMemorySaver)
 │       ├── tools.py                     # 11 explicit LangGraph @tool definitions & TOOL_CATALOG
 │       └── multi_agent.py               # Scoping agent + 5 allowlisted executor agents orchestrator
-└── tests/                               # 121 offline unit, graph, multi-agent, routing, MCP, and repo tests
+└── tests/                               # 118 offline unit/graph/repo tests + 8 opt-in @pytest.mark.eval live LLM benchmarks
 ```
 
 ---
@@ -362,13 +364,16 @@ Validated offline with mocked LLM/HTTP boundaries, strict Pydantic v2 validation
 
 | Check | Tool | Coverage / Standard |
 |---|---|---|
-| **Unit, Graph & Repo Tests** | `pytest` | **121 offline tests** covering models, clients, multi-agent scoping/executors, per-agent routing, grounding critics, LangGraph orchestration, HITL, retries, all 11 `@tool`s, MCP server, CLI, and repo compliance. |
+| **Unit, Graph & Repo Tests** | `pytest` | **118 offline tests** covering models, clients, multi-agent scoping/executors, per-agent routing, grounding critics, LangGraph orchestration, HITL, retries, all 11 `@tool`s, MCP server, CLI, and repo compliance. |
+| **Live LLM Accuracy Evals** | `pytest -m eval` | **8 opt-in `@pytest.mark.eval` benchmarks** (skipped in CI) grading real LLM accuracy across EN/FR CV parsing, rubric calibration, critic grounding, ATS/skill-gap coaching, French drafting, and multi-agent routing. |
 | **Code Formatting** | `black` | 88-character formatting across `src/` and `tests/`. |
 | **Static & Docstring Linting** | `ruff` | `E`, `F`, `I`, `UP`, `B`, `D`, and `DOC` rules (Google-style `Args`/`Returns`/`Attributes`/`Raises`). |
 | **Secret Scanning** | `pre-commit` + `betterleaks` | Blocks API keys, private keys, and sensitive files before every commit. |
 
 ```bash
 uv run pytest -v
+# Optional live LLM accuracy evals (requires running Ollama or BYOK .env)
+uv run pytest -m eval -v
 bash .agents/skills/python-quality/scripts/run_quality.sh
 bash .agents/skills/github-actions-ci/scripts/verify_repo_dod.sh
 pre-commit run --all-files

@@ -155,6 +155,49 @@ _WORK_MODE_ALIASES: dict[str, WorkMode] = {
 }
 
 
+def _coerce_optional_str(value: object) -> object:
+    """Coerce ``None`` or numeric JSON scalars emitted by LLMs into strings.
+
+    Args:
+        value: Raw field value prior to Pydantic validation.
+
+    Returns:
+        ``""`` for ``None``, stringified value for ``int``/``float`` (excluding
+        booleans), or the original value unchanged.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return value
+
+
+def _coerce_optional_list(value: object) -> object:
+    """Coerce ``None`` emitted by LLMs for optional list fields into ``[]``.
+
+    Args:
+        value: Raw field value prior to Pydantic validation.
+
+    Returns:
+        An empty list when ``value`` is ``None``, else the original value.
+    """
+    return [] if value is None else value
+
+
+def _coerce_rounded_int(value: object) -> object:
+    """Coerce non-boolean float JSON numbers emitted by LLMs into rounded ints.
+
+    Args:
+        value: Raw field value prior to Pydantic validation.
+
+    Returns:
+        Rounded integer when ``value`` is a ``float``, else the original value.
+    """
+    if isinstance(value, float) and not isinstance(value, bool):
+        return round(value)
+    return value
+
+
 class ExperienceEntry(BaseModel):
     """Structured record of one professional experience item from a CV.
 
@@ -175,6 +218,32 @@ class ExperienceEntry(BaseModel):
     end_date: str = Field(default="")
     highlights: list[str] = Field(default_factory=list)
 
+    @field_validator("company", "start_date", "end_date", mode="before")
+    @classmethod
+    def coerce_optional_str_fields(cls, value: object) -> object:
+        """Coerce null or numeric scalars into strings for optional fields.
+
+        Args:
+            value: Raw field value supplied before validation.
+
+        Returns:
+            Normalized string or original value.
+        """
+        return _coerce_optional_str(value)
+
+    @field_validator("highlights", mode="before")
+    @classmethod
+    def coerce_highlights_list(cls, value: object) -> object:
+        """Coerce ``None`` into an empty highlights list.
+
+        Args:
+            value: Raw highlights value supplied before validation.
+
+        Returns:
+            Empty list for ``None`` or original value.
+        """
+        return _coerce_optional_list(value)
+
 
 class EducationEntry(BaseModel):
     """Structured record of one academic degree or diploma from a CV.
@@ -192,6 +261,19 @@ class EducationEntry(BaseModel):
     institution: str = Field(default="")
     graduation_year: str = Field(default="")
     field_of_study: str = Field(default="")
+
+    @field_validator("institution", "graduation_year", "field_of_study", mode="before")
+    @classmethod
+    def coerce_optional_str_fields(cls, value: object) -> object:
+        """Coerce null or numeric scalars (such as year integers) into strings.
+
+        Args:
+            value: Raw field value supplied before validation.
+
+        Returns:
+            Normalized string or original value.
+        """
+        return _coerce_optional_str(value)
 
 
 class CandidateProfile(BaseModel):
@@ -262,6 +344,70 @@ class CandidateProfile(BaseModel):
         cleaned = value.strip()
         return _EXPERIENCE_LEVEL_ALIASES.get(cleaned.lower(), cleaned)
 
+    @field_validator("mobility", "summary", mode="before")
+    @classmethod
+    def coerce_optional_str_fields(cls, value: object) -> object:
+        """Coerce null or numeric scalars into strings for optional text fields.
+
+        Args:
+            value: Raw field value supplied before validation.
+
+        Returns:
+            Normalized string or original value.
+        """
+        return _coerce_optional_str(value)
+
+    @field_validator(
+        "target_roles",
+        "interests",
+        "keywords",
+        "domains",
+        "contract_types",
+        "preferred_locations",
+        "experiences",
+        "education",
+        "certifications",
+        "excluded_terms",
+        mode="before",
+    )
+    @classmethod
+    def coerce_optional_list_fields(cls, value: object) -> object:
+        """Coerce ``None`` into empty lists for optional sequence fields.
+
+        Args:
+            value: Raw field value supplied before validation.
+
+        Returns:
+            Empty list for ``None`` or original value.
+        """
+        return _coerce_optional_list(value)
+
+    @field_validator("languages", mode="before")
+    @classmethod
+    def coerce_languages_default(cls, value: object) -> object:
+        """Default ``None`` languages emitted by LLMs to ``["English"]``.
+
+        Args:
+            value: Raw languages value supplied before validation.
+
+        Returns:
+            ``["English"]`` when ``value`` is ``None``, else original value.
+        """
+        return ["English"] if value is None else value
+
+    @field_validator("years_experience", mode="before")
+    @classmethod
+    def coerce_years_experience(cls, value: object) -> object:
+        """Round float years of experience emitted by LLMs to an integer.
+
+        Args:
+            value: Raw years_experience value supplied before validation.
+
+        Returns:
+            Rounded integer for ``float`` inputs, else original value.
+        """
+        return _coerce_rounded_int(value)
+
     @field_validator("work_modes", mode="before")
     @classmethod
     def normalize_work_modes_list(cls, value: object) -> object:
@@ -274,6 +420,8 @@ class CandidateProfile(BaseModel):
             Deduplicated list with known aliases mapped to canonical
             ``WorkMode`` literals, or raw value if not a list/tuple/set.
         """
+        if value is None:
+            return []
         if not isinstance(value, (list, tuple, set)):
             return value
         normalized: list[object] = []
@@ -343,6 +491,45 @@ class LLMJobEvaluation(BaseModel):
     missing_skills: list[str] = Field(default_factory=list)
     criteria_alignment: str = Field(default="")
     tailored_pitch: str = Field(min_length=1)
+
+    @field_validator("criteria_alignment", mode="before")
+    @classmethod
+    def coerce_criteria_alignment(cls, value: object) -> object:
+        """Coerce null or numeric scalars into strings for criteria_alignment.
+
+        Args:
+            value: Raw criteria_alignment value supplied before validation.
+
+        Returns:
+            Normalized string or original value.
+        """
+        return _coerce_optional_str(value)
+
+    @field_validator("matching_skills", "missing_skills", mode="before")
+    @classmethod
+    def coerce_skill_lists(cls, value: object) -> object:
+        """Coerce ``None`` into empty lists for skill fields.
+
+        Args:
+            value: Raw skill list value supplied before validation.
+
+        Returns:
+            Empty list for ``None`` or original value.
+        """
+        return _coerce_optional_list(value)
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def coerce_score(cls, value: object) -> object:
+        """Round float compatibility scores emitted by LLMs to integers.
+
+        Args:
+            value: Raw score value supplied before validation.
+
+        Returns:
+            Rounded integer for ``float`` inputs, else original value.
+        """
+        return _coerce_rounded_int(value)
 
 
 class CritiqueVerdict(BaseModel):
@@ -427,6 +614,19 @@ class ApplicationDraftPayload(BaseModel):
     linkedin_message: str = Field(min_length=1)
     key_talking_points: list[str] = Field(default_factory=list)
 
+    @field_validator("key_talking_points", mode="before")
+    @classmethod
+    def coerce_talking_points(cls, value: object) -> object:
+        """Coerce ``None`` into an empty list for key_talking_points.
+
+        Args:
+            value: Raw key_talking_points value supplied before validation.
+
+        Returns:
+            Empty list for ``None`` or original value.
+        """
+        return _coerce_optional_list(value)
+
 
 class ApplicationDraftResult(BaseModel):
     """Complete tailored application bundle with self-critique metadata.
@@ -504,6 +704,25 @@ class SkillGapPayload(BaseModel):
     cv_bullet_suggestions: list[CVBulletSuggestion] = Field(default_factory=list)
     upskilling_roadmap: list[RoadmapMilestone] = Field(default_factory=list)
     executive_summary: str = Field(min_length=1)
+
+    @field_validator(
+        "priority_missing_skills",
+        "transferable_strengths",
+        "cv_bullet_suggestions",
+        "upskilling_roadmap",
+        mode="before",
+    )
+    @classmethod
+    def coerce_optional_list_fields(cls, value: object) -> object:
+        """Coerce ``None`` into empty lists for optional skill-gap sequences.
+
+        Args:
+            value: Raw list value supplied before validation.
+
+        Returns:
+            Empty list for ``None`` or original value.
+        """
+        return _coerce_optional_list(value)
 
 
 class SkillGapReport(BaseModel):
@@ -634,6 +853,19 @@ class ATSCoachingPayload(BaseModel):
 
     executive_summary: str = Field(min_length=1)
     recommendations: list[ATSRecommendation] = Field(default_factory=list)
+
+    @field_validator("recommendations", mode="before")
+    @classmethod
+    def coerce_recommendations(cls, value: object) -> object:
+        """Coerce ``None`` into an empty list for ATS recommendations.
+
+        Args:
+            value: Raw recommendations value supplied before validation.
+
+        Returns:
+            Empty list for ``None`` or original value.
+        """
+        return _coerce_optional_list(value)
 
 
 class ATSCompatibilityReport(BaseModel):
@@ -902,6 +1134,32 @@ class ScopingDecision(BaseModel):
     reply: str = Field(default="")
     tasks: list[AgentTask] = Field(default_factory=list)
     reasoning: str = Field(default="")
+
+    @field_validator("reply", "reasoning", mode="before")
+    @classmethod
+    def coerce_optional_str_fields(cls, value: object) -> object:
+        """Coerce null or numeric scalars into strings for reply and reasoning.
+
+        Args:
+            value: Raw field value supplied before validation.
+
+        Returns:
+            Normalized string or original value.
+        """
+        return _coerce_optional_str(value)
+
+    @field_validator("tasks", mode="before")
+    @classmethod
+    def coerce_tasks_list(cls, value: object) -> object:
+        """Coerce ``None`` into an empty list for delegated tasks.
+
+        Args:
+            value: Raw tasks value supplied before validation.
+
+        Returns:
+            Empty list for ``None`` or original value.
+        """
+        return _coerce_optional_list(value)
 
     @model_validator(mode="after")
     def validate_action_payload(self) -> ScopingDecision:
