@@ -69,4 +69,7 @@ convention = "google"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra --strict-markers"
+markers = [
+    "eval: opt-in live LLM accuracy evaluation tests (skipped by default; run with `uv run pytest -m eval` or `--run-eval`)",
+]
