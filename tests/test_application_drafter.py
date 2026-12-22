@@ -214,3 +214,64 @@ def test_cli_draft_command_renders_and_writes_json(tmp_path: Path) -> None:
     assert "Cover Letter" in rendered
     assert "Recruiter Email" in rendered
     assert "LinkedIn Message" in rendered
+
+
+def test_draft_critic_enforces_skill_grounding_and_experience_truth() -> None:
+    """DraftCritic should reject generic ungrounded drafts and inflated years."""
+    critic = DraftCritic()
+    profile = _sample_profile()
+    offer = _sample_offer()
+
+    generic_draft = ApplicationDraftResult(
+        job=offer,
+        candidate_name="Hadil Besbes",
+        subject_line="Application for NovaFlow AI",
+        cover_letter=(
+            "Dear NovaFlow AI Hiring Team, I am a motivated professional eager to "
+            "contribute to your organization and grow my career alongside your "
+            "talented colleagues over the coming years."
+        ),
+        recruiter_email="Hello NovaFlow AI team, I would love to discuss this role.",
+        linkedin_message=(
+            "Hi! Interested in the role at NovaFlow AI and would love to connect."
+        ),
+    )
+    generic_verdict = critic.evaluate(profile, offer, generic_draft)
+    assert not generic_verdict.passed
+    assert any("verified skill or role" in issue for issue in generic_verdict.issues)
+
+    inflated_draft = ApplicationDraftResult(
+        job=offer,
+        candidate_name="Hadil Besbes",
+        subject_line="Application for AI Agent Engineer at NovaFlow AI",
+        cover_letter=(
+            "Dear NovaFlow AI Hiring Team, I bring 10 years of experience building "
+            "production Python and LangGraph systems for demanding enterprise teams "
+            "and look forward to contributing immediately."
+        ),
+        recruiter_email=("Hello NovaFlow AI, I have 10+ years of Python experience."),
+        linkedin_message=(
+            "Hi! Excited about the AI Agent Engineer role at NovaFlow AI."
+        ),
+    )
+    inflated_verdict = critic.evaluate(profile, offer, inflated_draft)
+    assert not inflated_verdict.passed
+    assert any("10 years of experience" in issue for issue in inflated_verdict.issues)
+
+    truthful_draft = ApplicationDraftResult(
+        job=offer,
+        candidate_name="Hadil Besbes",
+        subject_line="Application for AI Agent Engineer at NovaFlow AI",
+        cover_letter=(
+            "Dear NovaFlow AI Hiring Team, I bring 2 years of experience building "
+            "production Python, Pydantic, and LangGraph orchestration systems and "
+            "would love to contribute to your team."
+        ),
+        recruiter_email=(
+            "Hello NovaFlow AI, my Python and LangGraph background aligns closely."
+        ),
+        linkedin_message=(
+            "Hi! Excited about the AI Agent Engineer role at NovaFlow AI."
+        ),
+    )
+    assert critic.evaluate(profile, offer, truthful_draft).passed

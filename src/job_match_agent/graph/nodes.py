@@ -12,9 +12,13 @@ from pydantic import ValidationError
 from job_match_agent.cv_parser import CVProfileParser
 from job_match_agent.graph.state import OrchestrationState, WorkerEvaluationState
 from job_match_agent.job_source import (
+    _SENIORITY_RANK,
     JsonJobSource,
     MultiSourceJobAggregator,
     ProfileLoader,
+    _contains_term,
+    _infer_offer_seniority_rank,
+    _matches_any_synonym,
 )
 from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
 from job_match_agent.matcher import JobMatchAgent
@@ -26,6 +30,31 @@ from job_match_agent.models import (
     LLMJobEvaluation,
 )
 from job_match_agent.offer_loader import SingleOfferLoader
+
+
+def _build_candidate_evidence_text(profile: CandidateProfile) -> str:
+    """Concatenate factual candidate profile fields for grounding checks.
+
+    Args:
+        profile: Source ``CandidateProfile`` supplying verified background.
+
+    Returns:
+        Combined plain-text corpus of skills, roles, summary, certifications,
+        and structured work history highlights.
+    """
+    parts: list[str] = [
+        profile.title,
+        *profile.target_roles,
+        *profile.skills,
+        *profile.keywords,
+        *profile.domains,
+        *profile.certifications,
+        profile.summary,
+    ]
+    for entry in profile.experiences:
+        parts.append(entry.role)
+        parts.extend(entry.highlights)
+    return " ".join(part for part in parts if part)
 
 
 class EvaluationCritic:
@@ -47,7 +76,6 @@ class EvaluationCritic:
         Returns:
             A ``CritiqueVerdict`` indicating pass/fail status and retry feedback.
         """
-        del profile, job
         issues: list[str] = []
 
         if len(result.tailored_pitch.strip()) < 8:
@@ -62,6 +90,63 @@ class EvaluationCritic:
             issues.append(
                 "Skills cannot appear in both matching_skills and missing_skills: "
                 + ", ".join(overlap)
+            )
+
+        evidence_text = _build_candidate_evidence_text(profile)
+        ungrounded = [
+            skill
+            for skill in result.matching_skills
+            if skill.strip() and not _matches_any_synonym(evidence_text, skill)
+        ]
+        if ungrounded:
+            issues.append(
+                "matching_skills must be grounded in candidate_profile evidence; "
+                "remove ungrounded skills: " + ", ".join(ungrounded)
+            )
+
+        profile_skills_lower = {s.strip().lower() for s in profile.skills if s.strip()}
+        false_missing = [
+            skill
+            for skill in result.missing_skills
+            if skill.strip() and skill.strip().lower() in profile_skills_lower
+        ]
+        if false_missing:
+            issues.append(
+                "Skills already present in candidate_profile.skills cannot be "
+                "listed in missing_skills: " + ", ".join(false_missing)
+            )
+
+        offer_text = " ".join(
+            [
+                job.title,
+                job.company,
+                job.location,
+                job.contract_type,
+                job.domain,
+                job.description,
+                " ".join(job.required_skills),
+            ]
+        )
+        hit_excluded = [
+            term for term in profile.excluded_terms if _contains_term(offer_text, term)
+        ]
+        if hit_excluded and result.score >= 75:
+            issues.append(
+                "Score >= 75 conflicts with excluded_terms dealbreaker(s) found "
+                "in the offer: " + ", ".join(hit_excluded)
+            )
+
+        offer_rank = _infer_offer_seniority_rank(job)
+        candidate_rank = _SENIORITY_RANK.get(profile.experience_level)
+        if (
+            offer_rank is not None
+            and candidate_rank is not None
+            and abs(offer_rank - candidate_rank) >= 2
+            and result.score >= 85
+        ):
+            issues.append(
+                "Score >= 85 is inconsistent with a >=2-tier seniority gap "
+                f"(candidate={profile.experience_level}, offer={job.experience_level})."
             )
 
         if result.score >= 80 and not matching_set and missing_set:
@@ -83,7 +168,7 @@ class EvaluationCritic:
         return CritiqueVerdict(
             passed=True,
             issues=[],
-            feedback="Passed quality and consistency checks.",
+            feedback="Passed quality, grounding, and consistency checks.",
         )
 
 
