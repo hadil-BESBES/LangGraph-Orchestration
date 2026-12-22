@@ -7,6 +7,8 @@ from pydantic import ValidationError
 
 from job_match_agent.models import (
     CandidateProfile,
+    EducationEntry,
+    ExperienceEntry,
     JobMatchResult,
     JobOffer,
     LLMSettings,
@@ -100,3 +102,100 @@ def test_job_match_result_fit_labels_and_score_bounds() -> None:
 
     with pytest.raises(ValidationError):
         JobMatchResult(job=job, score=101, tailored_pitch="Out of range.")
+
+
+def test_candidate_profile_aliases_structured_history_and_literals() -> None:
+    """CandidateProfile should normalize EN/FR aliases and validate literals."""
+    legacy = CandidateProfile(
+        name="Alex",
+        title="Python Developer",
+        years_experience=2,
+        skills=["Python"],
+    )
+    assert legacy.experiences == []
+    assert legacy.education == []
+    assert legacy.certifications == []
+    assert legacy.excluded_terms == []
+
+    rich = CandidateProfile(
+        name="Camille",
+        title="ML Engineer",
+        experience_level="Confirmé",
+        years_experience=4,
+        skills=["Python", "PyTorch"],
+        work_modes=["télétravail", "hybride", "sur site", "Remote"],
+        experiences=[
+            ExperienceEntry(
+                role="ML Engineer",
+                company="AlphaCorp",
+                start_date="2022-01",
+                end_date="Present",
+                highlights=["Cut inference latency by 35%."],
+            )
+        ],
+        education=[
+            EducationEntry(
+                degree="MSc AI",
+                institution="Université Lyon",
+                graduation_year="2021",
+                field_of_study="Machine Learning",
+            )
+        ],
+        certifications=["AWS Certified ML Specialty"],
+        excluded_terms=["unpaid"],
+    )
+    assert rich.experience_level == "Mid-Level"
+    assert rich.work_modes == ["Remote", "Hybrid", "On-site"]
+    assert rich.experiences[0].company == "AlphaCorp"
+    assert rich.education[0].graduation_year == "2021"
+    assert rich.certifications == ["AWS Certified ML Specialty"]
+    assert rich.excluded_terms == ["unpaid"]
+
+    assert (
+        CandidateProfile(
+            name="A",
+            title="B",
+            experience_level="Stagiaire",
+            years_experience=0,
+            skills=["Py"],
+        ).experience_level
+        == "Intern"
+    )
+    assert (
+        CandidateProfile(
+            name="A",
+            title="B",
+            experience_level="Mid",
+            years_experience=3,
+            skills=["Py"],
+        ).experience_level
+        == "Mid-Level"
+    )
+    assert (
+        CandidateProfile(
+            name="A",
+            title="B",
+            experience_level="Tech Lead",
+            years_experience=6,
+            skills=["Py"],
+        ).experience_level
+        == "Lead"
+    )
+
+    with pytest.raises(ValidationError):
+        CandidateProfile(
+            name="A",
+            title="B",
+            experience_level="Wizard",
+            years_experience=2,
+            skills=["Python"],
+        )
+
+    with pytest.raises(ValidationError):
+        CandidateProfile(
+            name="A",
+            title="B",
+            work_modes=["Spaceship"],
+            years_experience=2,
+            skills=["Python"],
+        )

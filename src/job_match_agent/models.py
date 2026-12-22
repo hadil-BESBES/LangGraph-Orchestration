@@ -92,6 +92,108 @@ class LLMSettings(BaseModel):
         )
 
 
+ExperienceLevel = Literal["Intern", "Junior", "Mid-Level", "Senior", "Lead"]
+WorkMode = Literal["Remote", "Hybrid", "On-site"]
+
+_EXPERIENCE_LEVEL_ALIASES: dict[str, ExperienceLevel] = {
+    "intern": "Intern",
+    "internship": "Intern",
+    "stagiaire": "Intern",
+    "stage": "Intern",
+    "student": "Intern",
+    "étudiant": "Intern",
+    "etudiant": "Intern",
+    "alternant": "Intern",
+    "apprentice": "Intern",
+    "junior": "Junior",
+    "entry": "Junior",
+    "entry-level": "Junior",
+    "entry level": "Junior",
+    "débutant": "Junior",
+    "debutant": "Junior",
+    "graduate": "Junior",
+    "jeune diplômé": "Junior",
+    "jeune diplome": "Junior",
+    "mid": "Mid-Level",
+    "mid-level": "Mid-Level",
+    "mid level": "Mid-Level",
+    "intermediate": "Mid-Level",
+    "confirmé": "Mid-Level",
+    "confirme": "Mid-Level",
+    "intermédiaire": "Mid-Level",
+    "intermediaire": "Mid-Level",
+    "senior": "Senior",
+    "sr": "Senior",
+    "expérimenté": "Senior",
+    "experimente": "Senior",
+    "lead": "Lead",
+    "staff": "Lead",
+    "principal": "Lead",
+    "architect": "Lead",
+    "manager": "Lead",
+    "head": "Lead",
+    "director": "Lead",
+    "tech lead": "Lead",
+    "team lead": "Lead",
+}
+
+_WORK_MODE_ALIASES: dict[str, WorkMode] = {
+    "remote": "Remote",
+    "full remote": "Remote",
+    "full-remote": "Remote",
+    "télétravail": "Remote",
+    "teletravail": "Remote",
+    "hybrid": "Hybrid",
+    "hybride": "Hybrid",
+    "on-site": "On-site",
+    "onsite": "On-site",
+    "on site": "On-site",
+    "présentiel": "On-site",
+    "presentiel": "On-site",
+    "sur site": "On-site",
+    "sur-site": "On-site",
+}
+
+
+class ExperienceEntry(BaseModel):
+    """Structured record of one professional experience item from a CV.
+
+    Attributes:
+        role (str): Job title held during the role.
+        company (str): Employer or organization name.
+        start_date (str): Role start date (for example, ``"2022-01"`` or
+            ``"Jan 2022"``).
+        end_date (str): Role end date or ``"Present"`` when ongoing.
+        highlights (list[str]): Concise achievement or responsibility bullets.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    role: str = Field(min_length=1)
+    company: str = Field(default="")
+    start_date: str = Field(default="")
+    end_date: str = Field(default="")
+    highlights: list[str] = Field(default_factory=list)
+
+
+class EducationEntry(BaseModel):
+    """Structured record of one academic degree or diploma from a CV.
+
+    Attributes:
+        degree (str): Degree title (for example, ``"MSc Computer Science"``).
+        institution (str): University, school, or granting institution.
+        graduation_year (str): Expected or completed graduation year.
+        field_of_study (str): Primary academic major or specialization.
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    degree: str = Field(min_length=1)
+    institution: str = Field(default="")
+    graduation_year: str = Field(default="")
+    field_of_study: str = Field(default="")
+
+
 class CandidateProfile(BaseModel):
     """Structured representation of a candidate's skills, criteria, and interests.
 
@@ -100,7 +202,9 @@ class CandidateProfile(BaseModel):
         title (str): Current or target job title.
         target_roles (list[str]): Target or researched job titles (for example,
             ``["AI Engineer", "Backend Developer"]``).
-        experience_level (str): Seniority tier (for example, ``Junior``, ``Senior``).
+        experience_level (ExperienceLevel): Canonical seniority tier
+            (``"Intern"``, ``"Junior"``, ``"Mid-Level"``, ``"Senior"``, or
+            ``"Lead"``).
         years_experience (int): Total years of relevant experience (0-60).
         skills (list[str]): Core technical and domain skills.
         interests (list[str]): Career interests or focus areas.
@@ -110,9 +214,14 @@ class CandidateProfile(BaseModel):
         preferred_locations (list[str]): Preferred cities, countries, or ``Remote``.
         mobility (str): Optional geographic mobility note (for example,
             ``"Île-de-France"`` or ``"EU Relocation"``).
-        work_modes (list[str]): Preferred work modes (``Remote``, ``Hybrid``).
+        work_modes (list[WorkMode]): Preferred canonical work modes
+            (``"Remote"``, ``"Hybrid"``, ``"On-site"``).
         languages (list[str]): Spoken or working languages.
         summary (str): Short narrative summary of the candidate profile.
+        experiences (list[ExperienceEntry]): Structured work history entries.
+        education (list[EducationEntry]): Structured education/degree entries.
+        certifications (list[str]): Relevant technical or industry certifications.
+        excluded_terms (list[str]): Optional dealbreaker keywords to avoid.
     """
 
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -120,7 +229,7 @@ class CandidateProfile(BaseModel):
     name: str = Field(min_length=1)
     title: str = Field(min_length=1)
     target_roles: list[str] = Field(default_factory=list)
-    experience_level: str = Field(default="Junior", min_length=1)
+    experience_level: ExperienceLevel = Field(default="Junior")
     years_experience: int = Field(ge=0, le=60)
     skills: list[str] = Field(min_length=1)
     interests: list[str] = Field(default_factory=list)
@@ -129,9 +238,59 @@ class CandidateProfile(BaseModel):
     contract_types: list[str] = Field(default_factory=list)
     preferred_locations: list[str] = Field(default_factory=list)
     mobility: str = Field(default="")
-    work_modes: list[str] = Field(default_factory=list)
+    work_modes: list[WorkMode] = Field(default_factory=list)
     languages: list[str] = Field(default_factory=lambda: ["English"])
     summary: str = Field(default="")
+    experiences: list[ExperienceEntry] = Field(default_factory=list)
+    education: list[EducationEntry] = Field(default_factory=list)
+    certifications: list[str] = Field(default_factory=list)
+    excluded_terms: list[str] = Field(default_factory=list)
+
+    @field_validator("experience_level", mode="before")
+    @classmethod
+    def normalize_experience_level(cls, value: object) -> object:
+        """Normalize recognized EN/FR seniority aliases to canonical literals.
+
+        Args:
+            value: Raw seniority value supplied before Literal validation.
+
+        Returns:
+            Canonical ``ExperienceLevel`` string when matched, else raw value.
+        """
+        if not isinstance(value, str):
+            return value
+        cleaned = value.strip()
+        return _EXPERIENCE_LEVEL_ALIASES.get(cleaned.lower(), cleaned)
+
+    @field_validator("work_modes", mode="before")
+    @classmethod
+    def normalize_work_modes_list(cls, value: object) -> object:
+        """Normalize recognized EN/FR work-mode aliases and deduplicate entries.
+
+        Args:
+            value: Raw work-mode sequence supplied before Literal validation.
+
+        Returns:
+            Deduplicated list with known aliases mapped to canonical
+            ``WorkMode`` literals, or raw value if not a list/tuple/set.
+        """
+        if not isinstance(value, (list, tuple, set)):
+            return value
+        normalized: list[object] = []
+        seen: set[str] = set()
+        for item in value:
+            if not isinstance(item, str):
+                normalized.append(item)
+                continue
+            cleaned = item.strip()
+            if not cleaned:
+                continue
+            canonical = _WORK_MODE_ALIASES.get(cleaned.lower(), cleaned)
+            key = canonical.lower()
+            if key not in seen:
+                seen.add(key)
+                normalized.append(canonical)
+        return normalized
 
 
 class JobOffer(BaseModel):

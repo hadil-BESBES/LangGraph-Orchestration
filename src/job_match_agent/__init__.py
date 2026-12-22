@@ -55,7 +55,10 @@ from job_match_agent.models import (
     CompanySummaryPayload,
     CritiqueVerdict,
     CVBulletSuggestion,
+    EducationEntry,
     ExecutorTrace,
+    ExperienceEntry,
+    ExperienceLevel,
     JobMatchResult,
     JobOffer,
     LLMSettings,
@@ -65,6 +68,7 @@ from job_match_agent.models import (
     SkillGapPayload,
     SkillGapReport,
     ToolDescriptor,
+    WorkMode,
 )
 from job_match_agent.offer_loader import SingleOfferLoader
 from job_match_agent.skill_gap_advisor import SkillGapAdvisor, SkillGapCritic
@@ -99,7 +103,10 @@ __all__ = [
     "DeterministicATSAuditor",
     "DraftCritic",
     "DuckDuckGoCompanySearcher",
+    "EducationEntry",
     "ExecutorTrace",
+    "ExperienceEntry",
+    "ExperienceLevel",
     "HimalayasJobSource",
     "JobAgent",
     "JobMatchAgent",
@@ -128,6 +135,7 @@ __all__ = [
     "SkillGapPayload",
     "SkillGapReport",
     "ToolDescriptor",
+    "WorkMode",
     "build_agent_tools",
     "create_mcp_server",
     "format_profile_highlights",
