@@ -495,6 +495,8 @@ def build_agent_tools(
         domains: str | None = None,
         languages: str | None = None,
         interests: str | None = None,
+        certifications: str | None = None,
+        excluded_terms: str | None = None,
         summary: str | None = None,
     ) -> dict[str, object]:
         """Update specific fields of a saved CandidateProfile JSON cleanly.
@@ -519,6 +521,8 @@ def build_agent_tools(
             domains: Optional comma-separated target domains/sectors.
             languages: Optional comma-separated spoken/working languages.
             interests: Optional comma-separated career interests.
+            certifications: Optional comma-separated certifications.
+            excluded_terms: Optional comma-separated dealbreaker keywords to avoid.
             summary: Optional updated short narrative summary.
 
         Returns:
@@ -556,6 +560,8 @@ def build_agent_tools(
             "domains": domains,
             "languages": languages,
             "interests": interests,
+            "certifications": certifications,
+            "excluded_terms": excluded_terms,
         }
         for field_name, raw_value in list_updates.items():
             if raw_value is None:

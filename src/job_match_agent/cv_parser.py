@@ -11,9 +11,9 @@ from pydantic import ValidationError
 from pypdf import PdfReader
 
 from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
-from job_match_agent.models import CandidateProfile
+from job_match_agent.models import CandidateProfile, ExperienceEntry
 
-_WHITESPACE_RE = re.compile(r"\s+")
+_HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
 _CONTRACT_CONTEXT_RE = re.compile(
     r"(?:recherche|cherch\w*|seeking|looking for|contrat\s*:?|"
     r"contract\s*:?|objectif\s*:?|disponible[^.\n]{0,30})([^.\n]{0,80})",
@@ -87,20 +87,110 @@ _NON_EXPERIENCE_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 
+_EXPERIENCE_HEADING_LINE_RE = re.compile(
+    r"^\s*(?:[#*•▪●\-–—]+\s*)?"
+    r"(?:professional\s+experience|work\s+experience|work\s+history|"
+    r"exp[ée]riences?\s+professionnelles?|parcours\s+professionnel|"
+    r"exp[ée]riences?)\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+_NON_EXPERIENCE_HEADING_LINE_RE = re.compile(
+    r"^\s*(?:[#*•▪●\-–—]+\s*)?"
+    r"(?:education|formation|dipl[ôo]mes?|academic\s+background|"
+    r"skills|technical\s+skills|comp[ée]tences?(?:\s+techniques?)?|"
+    r"languages|langues?|projects|projets?|certifications?|"
+    r"interests|centres?\s+d['’]int[ée]r[êe]t|hobbies|loisirs|"
+    r"summary|profile|profil|objectif|objective|references|r[ée]f[ée]rences?)"
+    r"\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+_MONTH_NAME_MAP: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "janv": 1,
+    "janvier": 1,
+    "feb": 2,
+    "february": 2,
+    "fev": 2,
+    "fév": 2,
+    "fevr": 2,
+    "févr": 2,
+    "fevrier": 2,
+    "février": 2,
+    "mar": 3,
+    "march": 3,
+    "mars": 3,
+    "apr": 4,
+    "april": 4,
+    "avr": 4,
+    "avril": 4,
+    "may": 5,
+    "mai": 5,
+    "jun": 6,
+    "june": 6,
+    "juin": 6,
+    "jul": 7,
+    "july": 7,
+    "juil": 7,
+    "juillet": 7,
+    "aug": 8,
+    "august": 8,
+    "aout": 8,
+    "août": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "septembre": 9,
+    "oct": 10,
+    "october": 10,
+    "octobre": 10,
+    "nov": 11,
+    "november": 11,
+    "novembre": 11,
+    "dec": 12,
+    "december": 12,
+    "déc": 12,
+    "decembre": 12,
+    "décembre": 12,
+}
+
+_MONTH_NAME_PATTERN = (
+    r"(?:janvier|january|janv|jan|f[ée]vrier|february|f[ée]vr|f[ée]v|feb|"
+    r"march|mars|mar|april|avril|avr|apr|may|mai|june|juin|jun|"
+    r"juillet|july|juil|jul|august|ao[ûu]t|aug|septembre|september|sept|sep|"
+    r"octobre|october|oct|novembre|november|nov|d[ée]cembre|december|d[ée]c|dec)\.?"
+)
+_SINGLE_DATE_PATTERN = (
+    rf"(?:{_MONTH_NAME_PATTERN}\s+(?:19|20)\d{{2}}"
+    rf"|(?:19|20)\d{{2}}[/\-](?:0?[1-9]|1[0-2])(?!\d)"
+    rf"|(?:0?[1-9]|1[0-2])[/\-](?:19|20)\d{{2}}"
+    rf"|(?:19|20)\d{{2}}(?!\d))"
+)
 _PRESENT_TOKEN_RE = (
     r"(?:present|pr[ée]sent|aujourd['’]hui|actuel(?:le)?|en\s+cours|now)"
 )
 _DATE_RANGE_RE = re.compile(
-    rf"(?P<sm>(?:0?[1-9]|1[0-2]))?[/\-]?(?P<sy>(?:19|20)\d{{2}})\s*"
-    rf"(?:[–—\-]|to|au|à)\s*"
-    rf"(?:(?P<present>{_PRESENT_TOKEN_RE})|"
-    rf"(?P<em>(?:0?[1-9]|1[0-2]))?[/\-]?(?P<ey>(?:19|20)\d{{2}}))",
+    rf"(?P<start>{_SINGLE_DATE_PATTERN})\s*"
+    rf"(?:[–—\-]|\bto\b|\bau\b|\bà\b)\s*"
+    rf"(?P<end>{_PRESENT_TOKEN_RE}|{_SINGLE_DATE_PATTERN})",
     re.IGNORECASE,
 )
 _SINCE_YEAR_RE = re.compile(
-    r"\b(?:depuis|since)\s+(?:(?P<sm>0?[1-9]|1[0-2])[/\-])?(?P<sy>(?:19|20)\d{2})\b",
+    rf"\b(?:depuis|since)\s+(?P<start>{_SINGLE_DATE_PATTERN})\b",
     re.IGNORECASE,
 )
+_TEXT_MONTH_DATE_RE = re.compile(
+    rf"^(?P<mname>{_MONTH_NAME_PATTERN})\s+(?P<year>(?:19|20)\d{{2}})$",
+    re.IGNORECASE,
+)
+_ISO_DATE_RE = re.compile(r"^(?P<year>(?:19|20)\d{2})[/\-](?P<month>0?[1-9]|1[0-2])$")
+_NUM_MONTH_DATE_RE = re.compile(
+    r"^(?P<month>0?[1-9]|1[0-2])[/\-](?P<year>(?:19|20)\d{2})$"
+)
+_YEAR_ONLY_RE = re.compile(r"^(?P<year>(?:19|20)\d{2})$")
+_PRESENT_FULL_RE = re.compile(rf"^{_PRESENT_TOKEN_RE}$", re.IGNORECASE)
 
 
 def _canonicalize_contract(raw_value: str) -> str:
@@ -160,16 +250,118 @@ def _detect_french_cv(cv_text: str) -> bool:
     return len({match.lower() for match in matches}) >= 2
 
 
-def _extract_experience_segment(cv_text: str) -> str:
-    """Slice only the Experience section from flattened PDF CV text.
+def _parse_month(month_token: str | None, default: int) -> int:
+    """Parse a numeric or EN/FR text month name into an integer in ``[1, 12]``.
 
     Args:
-        cv_text: Whitespace-normalized single-line CV text.
+        month_token: Raw month string (for example, ``"09"``, ``"Sep."``, or
+            ``"Septembre"``).
+        default: Fallback month integer when ``month_token`` is missing/unknown.
+
+    Returns:
+        Month number from ``1`` to ``12``.
+    """
+    if not month_token:
+        return default
+    cleaned = month_token.strip().rstrip(".").lower()
+    if cleaned.isdigit():
+        num = int(cleaned)
+        if 1 <= num <= 12:
+            return num
+    return _MONTH_NAME_MAP.get(cleaned, default)
+
+
+def _parse_date_token(
+    raw_token: str,
+    default_month: int,
+    ref_month: int,
+) -> int | None:
+    """Convert a single date string or present marker to absolute month index.
+
+    Args:
+        raw_token: Date expression (``YYYY-MM``, ``MM/YYYY``, ``Jan 2023``,
+            ``YYYY``, or ``Present`` / ``Aujourd'hui``).
+        default_month: Month assumed for bare year values (``1`` or ``12``).
+        ref_month: Absolute month index representing the reference date.
+
+    Returns:
+        Absolute month integer (``year * 12 + month``), or ``None`` if invalid.
+    """
+    cleaned = raw_token.strip()
+    if not cleaned:
+        return None
+    if _PRESENT_FULL_RE.match(cleaned):
+        return ref_month
+    match = _TEXT_MONTH_DATE_RE.match(cleaned)
+    if match:
+        return int(match.group("year")) * 12 + _parse_month(
+            match.group("mname"), default_month
+        )
+    match = _ISO_DATE_RE.match(cleaned)
+    if match:
+        return int(match.group("year")) * 12 + int(match.group("month"))
+    match = _NUM_MONTH_DATE_RE.match(cleaned)
+    if match:
+        return int(match.group("year")) * 12 + int(match.group("month"))
+    match = _YEAR_ONLY_RE.match(cleaned)
+    if match:
+        return int(match.group("year")) * 12 + default_month
+    return None
+
+
+def _merge_and_sum_years(intervals: list[tuple[int, int]]) -> int:
+    """Merge overlapping absolute-month intervals and convert total to years.
+
+    Args:
+        intervals: Non-empty list of ``(start_month, end_month)`` pairs.
+
+    Returns:
+        Rounded integer years of experience clamped to ``[0, 60]``.
+    """
+    if not intervals:
+        return 0
+    ordered = sorted(intervals)
+    merged: list[tuple[int, int]] = [ordered[0]]
+    for start_abs, end_abs in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start_abs <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end_abs))
+        else:
+            merged.append((start_abs, end_abs))
+    total_months = sum(max(1, end_abs - start_abs) for start_abs, end_abs in merged)
+    return max(0, min(60, round(total_months / 12)))
+
+
+def _extract_experience_segment(cv_text: str) -> str:
+    """Slice only the Experience section from extracted CV text.
+
+    Prefers line-based standalone heading matching when newlines are present so
+    bullet sentences mentioning words like ``"projects"`` or ``"skills"`` do
+    not truncate remaining work history. Falls back to inline header matching
+    for flattened single-line text.
+
+    Args:
+        cv_text: Extracted CV text (multi-line or single-line).
 
     Returns:
         Substring spanning the Experience section, or ``""`` when no header is
         found so Education dates are never miscounted.
     """
+    if "\n" in cv_text:
+        lines = cv_text.splitlines()
+        capturing = False
+        captured: list[str] = []
+        for line in lines:
+            if not capturing:
+                if _EXPERIENCE_HEADING_LINE_RE.match(line):
+                    capturing = True
+                continue
+            if _NON_EXPERIENCE_HEADING_LINE_RE.match(line):
+                break
+            captured.append(line)
+        if capturing:
+            return "\n".join(captured)
+
     start_match = _EXPERIENCE_HEADER_RE.search(cv_text)
     if start_match is None:
         return ""
@@ -180,6 +372,10 @@ def _extract_experience_segment(cv_text: str) -> str:
 
 def _estimate_years_from_dates(cv_text: str, today: date | None = None) -> int:
     """Estimate total years of experience from date ranges in the Experience section.
+
+    Supports numeric (``01/2022 - 12/2023``), ISO (``2022-01 - Present``),
+    EN/FR text-month (``Septembre 2021 - Août 2023``, ``Jan 2023 - Present``),
+    bare year ranges, and ``Depuis`` / ``Since`` phrases.
 
     Args:
         cv_text: Plain text extracted from the candidate CV.
@@ -198,41 +394,53 @@ def _estimate_years_from_dates(cv_text: str, today: date | None = None) -> int:
     intervals: list[tuple[int, int]] = []
 
     for match in _DATE_RANGE_RE.finditer(segment):
-        start_year = int(match.group("sy"))
-        start_month = int(match.group("sm")) if match.group("sm") else 1
-        start_abs = start_year * 12 + start_month
-
-        if match.group("present"):
-            end_abs = ref_month
-        else:
-            end_year = int(match.group("ey"))
-            end_month = int(match.group("em")) if match.group("em") else 12
-            end_abs = end_year * 12 + end_month
-
-        if start_abs <= end_abs <= ref_month + 12:
+        start_abs = _parse_date_token(match.group("start"), 1, ref_month)
+        end_abs = _parse_date_token(match.group("end"), 12, ref_month)
+        if (
+            start_abs is not None
+            and end_abs is not None
+            and start_abs <= end_abs <= ref_month + 12
+        ):
             intervals.append((start_abs, min(end_abs, ref_month)))
 
     for match in _SINCE_YEAR_RE.finditer(segment):
-        start_year = int(match.group("sy"))
-        start_month = int(match.group("sm")) if match.group("sm") else 1
-        start_abs = start_year * 12 + start_month
-        if start_abs <= ref_month:
+        start_abs = _parse_date_token(match.group("start"), 1, ref_month)
+        if start_abs is not None and start_abs <= ref_month:
             intervals.append((start_abs, ref_month))
 
-    if not intervals:
-        return 0
+    return _merge_and_sum_years(intervals)
 
-    intervals.sort()
-    merged: list[tuple[int, int]] = [intervals[0]]
-    for start_abs, end_abs in intervals[1:]:
-        prev_start, prev_end = merged[-1]
-        if start_abs <= prev_end:
-            merged[-1] = (prev_start, max(prev_end, end_abs))
-        else:
-            merged.append((start_abs, end_abs))
 
-    total_months = sum(max(1, end_abs - start_abs) for start_abs, end_abs in merged)
-    return max(0, min(60, round(total_months / 12)))
+def _estimate_years_from_entries(
+    experiences: list[ExperienceEntry],
+    today: date | None = None,
+) -> int:
+    """Estimate total years of experience from structured ``ExperienceEntry`` dates.
+
+    Args:
+        experiences: Structured work history entries extracted by the LLM.
+        today: Optional reference date for ongoing roles (defaults to today).
+
+    Returns:
+        Rounded integer years of experience clamped to ``[0, 60]``, or ``0`` if
+        no parseable date intervals exist.
+    """
+    ref = today or date.today()
+    ref_month = ref.year * 12 + ref.month
+    intervals: list[tuple[int, int]] = []
+    for entry in experiences:
+        start_abs = _parse_date_token(entry.start_date, 1, ref_month)
+        end_raw = entry.end_date.strip()
+        end_abs = (
+            ref_month if not end_raw else _parse_date_token(end_raw, 12, ref_month)
+        )
+        if (
+            start_abs is not None
+            and end_abs is not None
+            and start_abs <= end_abs <= ref_month + 12
+        ):
+            intervals.append((start_abs, min(end_abs, ref_month)))
+    return _merge_and_sum_years(intervals)
 
 
 def format_profile_highlights(
@@ -274,6 +482,27 @@ def format_profile_highlights(
         f"- Top Skills: {skills_text}",
         f"- Languages: {', '.join(profile.languages) or 'Not specified'}",
     ]
+    if profile.experiences:
+        latest = profile.experiences[0]
+        latest_label = (
+            f"{latest.role} @ {latest.company}" if latest.company else latest.role
+        )
+        lines.append(
+            f"- Experience History: {len(profile.experiences)} role(s) "
+            f"(latest: {latest_label})"
+        )
+    if profile.education:
+        edu_labels = [
+            (
+                f"{entry.degree} ({entry.institution})"
+                if entry.institution
+                else entry.degree
+            )
+            for entry in profile.education[:2]
+        ]
+        lines.append(f"- Education: {', '.join(edu_labels)}")
+    if profile.certifications:
+        lines.append(f"- Certifications: {', '.join(profile.certifications)}")
     if saved_to:
         lines.append(f"- Saved Profile: {saved_to}")
     return "\n".join(lines)
@@ -320,8 +549,14 @@ class PdfTextExtractor:
             raise FileNotFoundError(f"PDF file not found: {pdf_path}")
 
         reader = PdfReader(str(pdf_path))
-        pages_text = [(page.extract_text() or "").strip() for page in reader.pages]
-        combined = _WHITESPACE_RE.sub(" ", " ".join(pages_text)).strip()
+        cleaned_lines: list[str] = []
+        for page in reader.pages:
+            raw_page = page.extract_text() or ""
+            for line in raw_page.splitlines():
+                normalized = _HORIZONTAL_WS_RE.sub(" ", line).strip()
+                if normalized:
+                    cleaned_lines.append(normalized)
+        combined = "\n".join(cleaned_lines).strip()
         if not combined:
             raise ValueError(f"No extractable text found in PDF: {pdf_path}")
         return combined
@@ -406,8 +641,16 @@ class CVProfileParser:
             'or "" if not stated), '
             '"work_modes" (list of "Remote", "Hybrid", "On-site", or [] if not '
             "stated), "
-            '"languages" (list of spoken/working languages), and '
-            '"summary" (1-2 concise sentences in English).'
+            '"languages" (list of spoken/working languages), '
+            '"summary" (1-2 concise sentences in English), '
+            '"experiences" (optional list of objects with "role", "company", '
+            '"start_date", "end_date", and "highlights" [list of concise '
+            "achievement bullets]), "
+            '"education" (optional list of objects with "degree", '
+            '"institution", "graduation_year", and "field_of_study"), '
+            '"certifications" (optional list of strings), and '
+            '"excluded_terms" (optional list of dealbreaker keywords to avoid, '
+            "or [] if not stated)."
         )
         user_prompt = (
             "Extract a structured CandidateProfile JSON object from this CV:\n\n"
@@ -462,6 +705,8 @@ class CVProfileParser:
         years_experience = profile.years_experience
         if years_experience == 0:
             estimated_years = _estimate_years_from_dates(cv_text)
+            if estimated_years == 0 and profile.experiences:
+                estimated_years = _estimate_years_from_entries(profile.experiences)
             if estimated_years > 0:
                 years_experience = estimated_years
 
