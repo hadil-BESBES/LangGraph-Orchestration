@@ -38,7 +38,7 @@ class _SequencedDraftLLM:
 
 def _sample_profile() -> CandidateProfile:
     return CandidateProfile(
-        name="Hadil Besbes",
+        name="John Doe",
         title="AI Engineer",
         experience_level="Junior",
         years_experience=2,
@@ -89,7 +89,7 @@ def test_draft_critic_flags_placeholders_length_and_missing_company() -> None:
     critic = DraftCritic()
     bad_draft = ApplicationDraftResult(
         job=_sample_offer(),
-        candidate_name="Hadil Besbes",
+        candidate_name="John Doe",
         subject_line="Application for [Company Name]",
         cover_letter="Too short for [Your Name].",
         recruiter_email="Hello there.",
@@ -110,7 +110,7 @@ def test_application_drafter_happy_path_and_mermaid() -> None:
 
     result = drafter.draft(_sample_profile(), _sample_offer(), tone="concise")
     assert result.draft_attempts == 1
-    assert result.candidate_name == "Hadil Besbes"
+    assert result.candidate_name == "John Doe"
     assert result.tone == "concise"
     assert "NovaFlow AI" in result.cover_letter
     assert "generate_draft" in drafter.render_mermaid()
@@ -224,7 +224,7 @@ def test_draft_critic_enforces_skill_grounding_and_experience_truth() -> None:
 
     generic_draft = ApplicationDraftResult(
         job=offer,
-        candidate_name="Hadil Besbes",
+        candidate_name="John Doe",
         subject_line="Application for NovaFlow AI",
         cover_letter=(
             "Dear NovaFlow AI Hiring Team, I am a motivated professional eager to "
@@ -242,7 +242,7 @@ def test_draft_critic_enforces_skill_grounding_and_experience_truth() -> None:
 
     inflated_draft = ApplicationDraftResult(
         job=offer,
-        candidate_name="Hadil Besbes",
+        candidate_name="John Doe",
         subject_line="Application for AI Agent Engineer at NovaFlow AI",
         cover_letter=(
             "Dear NovaFlow AI Hiring Team, I bring 10 years of experience building "
@@ -260,7 +260,7 @@ def test_draft_critic_enforces_skill_grounding_and_experience_truth() -> None:
 
     truthful_draft = ApplicationDraftResult(
         job=offer,
-        candidate_name="Hadil Besbes",
+        candidate_name="John Doe",
         subject_line="Application for AI Agent Engineer at NovaFlow AI",
         cover_letter=(
             "Dear NovaFlow AI Hiring Team, I bring 2 years of experience building "

@@ -40,7 +40,7 @@ class _SequencedGapLLM:
 
 def _sample_profile() -> CandidateProfile:
     return CandidateProfile(
-        name="Hadil Besbes",
+        name="John Doe",
         title="AI Engineer",
         experience_level="Junior",
         years_experience=2,
@@ -98,7 +98,7 @@ def test_skill_gap_critic_detects_placeholders_overlap_and_missing_sections() ->
     """SkillGapCritic should catch placeholders, overlap, and empty sections."""
     critic = SkillGapCritic()
     bad_report = SkillGapReport(
-        candidate_name="Hadil Besbes",
+        candidate_name="John Doe",
         priority_missing_skills=["Python", "Docker"],
         transferable_strengths=["python"],
         cv_bullet_suggestions=[],

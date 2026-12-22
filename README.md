@@ -108,7 +108,7 @@ flowchart TD
 You > my_cv.pdf
 Route: delegate | Agents: agent_profile | Tools: import_cv_profile
 CandidateProfile Highlights:
-- Full Name: Hadil Besbes
+- Full Name: John Doe
 - Target Roles: AI Engineer, Backend Developer
 - Looking For (Contracts / Track): CDI, PhD
 - Seniority Level: Junior | Years of Experience: 2
