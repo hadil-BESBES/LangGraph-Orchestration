@@ -1,4 +1,4 @@
-"""Model Context Protocol (MCP) server exposing the 9 job-search tools."""
+"""Model Context Protocol (MCP) server exposing the 11 job-search tools."""
 
 from __future__ import annotations
 
@@ -23,13 +23,15 @@ from job_match_agent.models import (
 MCP_SERVER_NAME = "job-search-agent"
 
 MCP_SERVER_INSTRUCTIONS = (
-    "Job-Search-Agent exposes 9 focused LangGraph job-search tools: "
+    "Job-Search-Agent exposes 11 focused LangGraph job-search tools: "
     "list_job_sources, search_job_offers, import_cv_profile, "
+    "get_candidate_profile, update_candidate_profile, "
     "match_and_rank_jobs, compare_cv_to_offer, draft_application, "
     "analyze_skill_gaps, research_company, and check_cv_ats. "
-    "Always call these tools for job board lookups, CV parsing, ATS audits, "
-    "company research, skill-gap roadmaps, or application drafts, and never "
-    "invent scores, job listings, or candidate credentials not returned by a tool."
+    "Always call these tools for job board lookups, CV parsing, profile "
+    "viewing/updating, ATS audits, company research, skill-gap roadmaps, or "
+    "application drafts, and never invent scores, job listings, or candidate "
+    "credentials not returned by a tool."
 )
 
 TransportMode = Literal["stdio", "streamable-http", "sse"]
@@ -44,10 +46,12 @@ def create_mcp_server(
 ) -> MCPServer:
     """Create and configure the ``job-search-agent`` MCP server.
 
-    Registers all 9 tools from ``build_agent_tools()`` with descriptions mapped
+    Registers all 11 tools from ``build_agent_tools()`` with descriptions mapped
     from ``TOOL_CATALOG``. Zero-LLM tools (``list_job_sources``,
-    ``search_job_offers``, ``research_company`` without ``summarize``, and
-    ``check_cv_ats`` with ``use_llm=False``) execute without contacting an LLM.
+    ``search_job_offers``, ``get_candidate_profile``,
+    ``update_candidate_profile``, ``research_company`` without ``summarize``,
+    and ``check_cv_ats`` with ``use_llm=False``) execute without contacting an
+    LLM.
 
     Args:
         llm_client: Optional custom LLM client implementing
@@ -61,7 +65,7 @@ def create_mcp_server(
             MCP tool to its specialized agent model and key.
 
     Returns:
-        A configured ``MCPServer`` instance exposing all 9 job-search tools.
+        A configured ``MCPServer`` instance exposing all 11 job-search tools.
 
     Raises:
         RuntimeError: If any built LangChain tool lacks an underlying callable

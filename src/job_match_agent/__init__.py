@@ -11,7 +11,11 @@ from job_match_agent.company_researcher import (
     CompanyResearcher,
     DuckDuckGoCompanySearcher,
 )
-from job_match_agent.cv_parser import CVProfileParser, PdfTextExtractor
+from job_match_agent.cv_parser import (
+    CVProfileParser,
+    PdfTextExtractor,
+    format_profile_highlights,
+)
 from job_match_agent.graph import (
     ALL_AGENT_SPECS,
     JobMatchOrchestrator,
@@ -126,6 +130,7 @@ __all__ = [
     "ToolDescriptor",
     "build_agent_tools",
     "create_mcp_server",
+    "format_profile_highlights",
 ]
 
 JobAgent = JobMatchAgent

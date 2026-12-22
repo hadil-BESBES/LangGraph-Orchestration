@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from typing import Literal
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -98,6 +98,8 @@ class CandidateProfile(BaseModel):
     Attributes:
         name (str): Candidate full name.
         title (str): Current or target job title.
+        target_roles (list[str]): Target or researched job titles (for example,
+            ``["AI Engineer", "Backend Developer"]``).
         experience_level (str): Seniority tier (for example, ``Junior``, ``Senior``).
         years_experience (int): Total years of relevant experience (0-60).
         skills (list[str]): Core technical and domain skills.
@@ -106,6 +108,8 @@ class CandidateProfile(BaseModel):
         domains (list[str]): Target industry domains.
         contract_types (list[str]): Desired contract types (for example, ``CDI``).
         preferred_locations (list[str]): Preferred cities, countries, or ``Remote``.
+        mobility (str): Optional geographic mobility note (for example,
+            ``"Île-de-France"`` or ``"EU Relocation"``).
         work_modes (list[str]): Preferred work modes (``Remote``, ``Hybrid``).
         languages (list[str]): Spoken or working languages.
         summary (str): Short narrative summary of the candidate profile.
@@ -115,6 +119,7 @@ class CandidateProfile(BaseModel):
 
     name: str = Field(min_length=1)
     title: str = Field(min_length=1)
+    target_roles: list[str] = Field(default_factory=list)
     experience_level: str = Field(default="Junior", min_length=1)
     years_experience: int = Field(ge=0, le=60)
     skills: list[str] = Field(min_length=1)
@@ -123,6 +128,7 @@ class CandidateProfile(BaseModel):
     domains: list[str] = Field(default_factory=list)
     contract_types: list[str] = Field(default_factory=list)
     preferred_locations: list[str] = Field(default_factory=list)
+    mobility: str = Field(default="")
     work_modes: list[str] = Field(default_factory=list)
     languages: list[str] = Field(default_factory=lambda: ["English"])
     summary: str = Field(default="")
@@ -525,6 +531,7 @@ class ATSCompatibilityReport(BaseModel):
 ExecutorAgentRole = Literal[
     "agent_discovery",
     "agent_matching",
+    "agent_profile",
     "agent_cv",
     "agent_application",
 ]
@@ -532,6 +539,7 @@ AgentRole = Literal[
     "scoping_agent",
     "agent_discovery",
     "agent_matching",
+    "agent_profile",
     "agent_cv",
     "agent_application",
 ]
@@ -566,6 +574,7 @@ AGENT_LLM_ENV_PREFIXES: dict[AgentRole, str] = {
     "scoping_agent": "SCOPING_AGENT_LLM",
     "agent_discovery": "DISCOVERY_AGENT_LLM",
     "agent_matching": "MATCHING_AGENT_LLM",
+    "agent_profile": "PROFILE_AGENT_LLM",
     "agent_cv": "CV_AGENT_LLM",
     "agent_application": "APPLICATION_AGENT_LLM",
 }
@@ -763,12 +772,15 @@ class ExecutorTrace(BaseModel):
         instruction (str): Scoped instruction assigned to the executor.
         reply (str): Final natural-language output returned by the executor.
         tool_calls_made (list[str]): Ordered names of allowed tools invoked.
+        tool_outputs (list[dict[str, Any]]): Parsed JSON payloads emitted by
+            invoked tool calls (each entry holds ``tool`` and ``output``).
     """
 
     agent: ExecutorAgentRole
     instruction: str = Field(min_length=1)
     reply: str = Field(default="")
     tool_calls_made: list[str] = Field(default_factory=list)
+    tool_outputs: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class MultiAgentTurnResult(BaseModel):

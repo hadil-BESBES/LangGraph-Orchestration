@@ -1,9 +1,11 @@
-"""Scoping agent + 4 specialized executor agents LangGraph orchestration."""
+"""Scoping agent + 5 specialized executor agents LangGraph orchestration."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -17,7 +19,12 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 from pydantic import ValidationError
 
-from job_match_agent.graph.tools import TOOL_CATALOG, build_agent_tools
+from job_match_agent.cv_parser import CVProfileParser, format_profile_highlights
+from job_match_agent.graph.tools import (
+    TOOL_CATALOG,
+    _format_draft_markdown,
+    build_agent_tools,
+)
 from job_match_agent.llm_client import (
     LangChainOpenAIClient,
     SupportsJsonCompletion,
@@ -29,6 +36,8 @@ from job_match_agent.models import (
     AgentRole,
     AgentSpec,
     AgentTask,
+    ApplicationDraftResult,
+    CandidateProfile,
     ExecutorAgentRole,
     ExecutorTrace,
     LLMSettings,
@@ -85,19 +94,40 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
         recommended_tier="Strong Reasoning (scoring & critique)",
     ),
     AgentSpec(
-        role="agent_cv",
-        display_name="CV Agent",
+        role="agent_profile",
+        display_name="Profile Agent",
         scope=(
-            "CV PDF parsing, ATS compatibility auditing (0-100%), CV bullet "
-            "tailoring, and upskilling roadmap generation."
+            "Candidate onboarding and CandidateProfile lifecycle: bilingual PDF "
+            "CV parsing, viewing highlights anytime, and editing profile fields."
         ),
         actions=(
             "parse_cv_pdf_to_profile",
+            "view_candidate_profile",
+            "update_candidate_profile",
+        ),
+        allowed_tools=(
+            "import_cv_profile",
+            "get_candidate_profile",
+            "update_candidate_profile",
+        ),
+        recommended_tier="Local RGPD / Structured JSON",
+    ),
+    AgentSpec(
+        role="agent_cv",
+        display_name="CV Agent",
+        scope=(
+            "CV quality and career coaching: hybrid ATS compatibility auditing "
+            "(0-100%), CV bullet tailoring, and upskilling roadmap generation."
+        ),
+        actions=(
             "audit_cv_ats_compatibility",
             "analyze_skill_gaps_and_tailor_cv",
         ),
-        allowed_tools=("import_cv_profile", "check_cv_ats", "analyze_skill_gaps"),
-        recommended_tier="High-Precision Structured / Local RGPD",
+        allowed_tools=(
+            "check_cv_ats",
+            "analyze_skill_gaps",
+        ),
+        recommended_tier="Strong Coaching & Structured Critique",
     ),
     AgentSpec(
         role="agent_application",
@@ -124,15 +154,27 @@ AGENT_SPECS_BY_ROLE: dict[AgentRole, AgentSpec] = {
 _GREETING_SECTION_TITLES: dict[ExecutorAgentRole, str] = {
     "agent_discovery": "Job Discovery",
     "agent_matching": "Job Matching",
+    "agent_profile": "Candidate Profile",
     "agent_cv": "CV & ATS Analysis",
     "agent_application": "Application Drafting",
 }
 
 _MULTI_AGENT_TOOL_LABELS: dict[str, str] = {
     "list_job_sources": "List available job sources",
-    "search_job_offers": "Search job offers from available sources",
+    "search_job_offers": (
+        "Browse live job offers across the 5 free boards (fast Stage-1 "
+        "pre-rank, no LLM)"
+    ),
     "import_cv_profile": "Parse your CV PDF into a validated CandidateProfile",
-    "match_and_rank_jobs": "Match and rank fetched job offers against your profile",
+    "get_candidate_profile": "View your current CandidateProfile anytime",
+    "update_candidate_profile": (
+        "Update your CandidateProfile details (roles, contracts, seniority, "
+        "experience, locations/mobility, skills)"
+    ),
+    "match_and_rank_jobs": (
+        "Match & score job offers against your profile (0–100% LLM ranking & "
+        "tailored pitches)"
+    ),
     "compare_cv_to_offer": (
         "Match and score a proposed external job offer against your profile"
     ),
@@ -145,6 +187,83 @@ _MULTI_AGENT_TOOL_LABELS: dict[str, str] = {
     "research_company": ("Research a company (products, tech stack, and recent news)"),
     "check_cv_ats": ("Check if your CV is ATS-compatible (score % and concrete fixes)"),
 }
+
+_CONFIRMATION_RE = re.compile(
+    r"^\s*(?:confirm|confirmed|looks\s+good|yes|yep|ok|okay|oui|parfait|"
+    r"correct|good|great|c['’]est\s+bon|valider|valid[ée]?|continue)\s*[!.?]*\s*$",
+    re.IGNORECASE,
+)
+_SAFE_THREAD_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_PROFILE_ONLY_TOOLS = frozenset(
+    {"import_cv_profile", "get_candidate_profile", "update_candidate_profile"}
+)
+
+
+def _is_confirmation_message(text: str) -> bool:
+    """Return True if text is a short user confirmation of the active profile.
+
+    Args:
+        text: Raw user chat message.
+
+    Returns:
+        ``True`` when the message matches a simple English/French confirmation.
+    """
+    return bool(_CONFIRMATION_RE.match(text))
+
+
+def _compact_profile_summary(profile: CandidateProfile) -> str:
+    """Build a compact single-line summary of key CandidateProfile fields.
+
+    Args:
+        profile: Validated ``CandidateProfile`` instance.
+
+    Returns:
+        Concise summary string for session context passed to ``scoping_agent``.
+    """
+    roles = ", ".join(profile.target_roles or [profile.title])
+    contracts = ", ".join(profile.contract_types) or "unspecified contracts"
+    locations = ", ".join(profile.preferred_locations) or "unspecified location"
+    mobility = f" | Mobility: {profile.mobility}" if profile.mobility else ""
+    return (
+        f"{profile.name} | Roles: {roles} | {contracts} | "
+        f"{profile.experience_level} ({profile.years_experience} yrs) | "
+        f"Locations: {locations}{mobility}"
+    )
+
+
+def _extract_tool_outputs(messages: Sequence[BaseMessage]) -> list[dict[str, Any]]:
+    """Extract parsed JSON outputs from ToolMessages in the latest turn.
+
+    Args:
+        messages: Full message history returned by an executor graph.
+
+    Returns:
+        Ordered list of ``{"tool": name, "output": dict}`` entries for JSON
+        tool payloads produced in the most recent turn.
+    """
+    last_human_idx = -1
+    for idx, msg in enumerate(messages):
+        if isinstance(msg, HumanMessage):
+            last_human_idx = idx
+
+    turn_messages = messages[last_human_idx + 1 :] if last_human_idx >= 0 else messages
+    outputs: list[dict[str, Any]] = []
+    for msg in turn_messages:
+        if getattr(msg, "type", "") != "tool":
+            continue
+        tool_name = str(getattr(msg, "name", "") or "").strip()
+        raw_content = getattr(msg, "content", "")
+        parsed: Any = None
+        if isinstance(raw_content, dict):
+            parsed = raw_content
+        elif isinstance(raw_content, str):
+            try:
+                parsed = json.loads(raw_content)
+            except Exception:
+                continue
+        if tool_name and isinstance(parsed, dict):
+            outputs.append({"tool": tool_name, "output": parsed})
+    return outputs
 
 
 def _extract_turn_details(
@@ -194,6 +313,13 @@ class MultiAgentState(TypedDict, total=False):
     current_task_index: int
     traces: list[ExecutorTrace]
     final_reply: str
+    thread_id: str
+    active_cv_path: str
+    active_profile_path: str
+    profile_confirmed: bool
+    active_profile_summary: str
+    active_offers_path: str
+    active_offers_count: int
 
 
 class ScopedExecutorAgent:
@@ -259,9 +385,31 @@ class ScopedExecutorAgent:
             f"Allowed tools: {tools_text}\n\n"
             "Rules:\n"
             "1. Only call tools from your allowed tool list above.\n"
-            "2. Never invent job listings, ATS scores, or candidate credentials "
-            "that were not returned by a tool.\n"
-            "3. Return a concise, factual summary of the tool outputs for your "
+            "2. Never invent job listings, ATS scores, supported job boards "
+            "(only arbeitnow, remotive, jobicy, himalayas, remoteok exist), "
+            "or candidate credentials not returned by a tool.\n"
+            "3. Execute immediately using sensible defaults for optional "
+            "arguments instead of asking follow-up questions:\n"
+            "   - For search_job_offers: default to live=True, sources='all', "
+            "limit=5, and profile_path=<Active Profile JSON> (unless the user "
+            "explicitly asked for local sample JSON).\n"
+            "   - For match_and_rank_jobs: if Active Fetched Offers JSON is "
+            "present and the user wants to score/rank those fetched offers, "
+            "pass live=False and jobs_path=<Active Fetched Offers JSON>; "
+            "otherwise default to live=True, sources='all', limit=5.\n"
+            "4. Never re-parse a PDF when Active Profile JSON is available: "
+            "pass profile_path and leave cv_path unset for search_job_offers, "
+            "match_and_rank_jobs, compare_cv_to_offer, analyze_skill_gaps, "
+            "and draft_application. Only pass cv_path to check_cv_ats.\n"
+            "5. When calling update_candidate_profile, pass ONLY the fields "
+            "the user explicitly asked to change, using comma-separated values "
+            "for list fields (target_roles, contract_types, skills, "
+            "preferred_locations, work_modes, domains, languages, interests).\n"
+            "6. When Original user message contains pasted job offer text or "
+            "a job URL, pass that full verbatim text as offer_text (or URL as "
+            "offer_url) directly to compare_cv_to_offer, draft_application, or "
+            "analyze_skill_gaps.\n"
+            "7. Return a concise, factual summary of the tool outputs for your "
             "assigned instruction."
         )
 
@@ -330,7 +478,7 @@ class ScopedExecutorAgent:
 
         builder = StateGraph(MessagesState)
         builder.add_node("agent", call_executor)
-        builder.add_node("tools", ToolNode(self.tools))
+        builder.add_node("tools", ToolNode(self.tools, handle_tool_errors=True))
 
         builder.add_edge(START, "agent")
         builder.add_conditional_edges("agent", tools_condition)
@@ -358,6 +506,7 @@ class ScopedExecutorAgent:
         final_state = self._graph.invoke({"messages": [HumanMessage(content=prompt)]})
         messages: Sequence[BaseMessage] = final_state.get("messages", [])
         reply, tool_calls_made = _extract_turn_details(messages)
+        tool_outputs = _extract_tool_outputs(messages)
 
         unauthorized = [name for name in tool_calls_made if name not in self.tool_names]
         if unauthorized:
@@ -372,6 +521,7 @@ class ScopedExecutorAgent:
             instruction=instruction,
             reply=reply,
             tool_calls_made=tool_calls_made,
+            tool_outputs=tool_outputs,
         )
 
 
@@ -394,7 +544,7 @@ class ScopingRouter:
 
     @staticmethod
     def _build_scoping_system_prompt() -> str:
-        """Build the routing prompt describing all 4 executor scopes and tools.
+        """Build the routing prompt describing all 5 executor scopes and tools.
 
         Returns:
             System prompt constraining the LLM to emit a ``ScopingDecision`` JSON.
@@ -422,12 +572,40 @@ class ScopingRouter:
             '  "reasoning": "short routing explanation"\n'
             "}\n"
             "Rules:\n"
+            "- Onboarding: When the user provides a PDF CV file path (even a "
+            'bare path like "my_cv.pdf"), ALWAYS delegate to agent_profile to '
+            "call import_cv_profile and save the JSON to the Suggested Profile "
+            "Path in Session context (unless the user specifies another output "
+            "path).\n"
+            "- View profile anytime: When the user asks to view, display, or "
+            'check their CandidateProfile (e.g. "show my profile", '
+            '"view candidate profile", "voir mon profil"), ALWAYS delegate to '
+            "agent_profile to call get_candidate_profile on the Active Profile "
+            "JSON path (or clarify if none is active yet).\n"
+            "- Profile review & edits: When an active profile exists and the "
+            "user asks to fix or change any field (full name, target roles, "
+            "contract types like CDI/CDD/Stage/Alternance/Internship/"
+            "Apprenticeship/PhD, seniority level, years of experience, skills, "
+            "locations, mobility, work modes), ALWAYS delegate to "
+            "agent_profile to call update_candidate_profile on the Active "
+            "Profile JSON path with ONLY the requested changes.\n"
+            "- Profile confirmation: When an active profile exists and the "
+            'user simply confirms it (e.g. "looks good", "confirm", "yes", '
+            '"oui"), use direct_reply acknowledging confirmation (the '
+            "orchestrator will append the available next actions).\n"
+            "- Reuse session context: Whenever Active CV PDF, Active Profile "
+            "JSON, or Active Fetched Offers JSON is present in Session context, "
+            "pass those exact paths in delegated task instructions so the user "
+            "never repeats them. When matching/ranking previously fetched "
+            "offers, instruct agent_matching to use live=False with "
+            "jobs_path=<Active Fetched Offers JSON>; when directly matching "
+            "live offers, instruct live=True and sources='all'.\n"
             "- Use direct_reply for greetings, help/capabilities questions, or "
             "out-of-scope topics.\n"
-            "- Use clarify if critical arguments (such as CV path when needed and "
-            "no sample profile is requested) are ambiguous.\n"
-            "- Use delegate with 1 or more ordered tasks for actionable job-search, "
-            "matching, CV/ATS, or application drafting requests."
+            "- Use clarify if critical arguments (such as a CV/profile path or "
+            "offer) are missing and not present in Session context.\n"
+            "- Use delegate with 1 or more ordered tasks for actionable "
+            "job-search, matching, CV/ATS, or application drafting requests."
         )
 
     @staticmethod
@@ -454,12 +632,15 @@ class ScopingRouter:
         self,
         user_input: str,
         history: Sequence[BaseMessage] = (),
+        session_context: str = "",
     ) -> ScopingDecision:
         """Produce a validated ``ScopingDecision`` for the incoming user request.
 
         Args:
             user_input: Latest user message.
             history: Prior conversation history for multi-turn context.
+            session_context: Optional formatted session state (active CV/profile
+                paths and confirmation status).
 
         Returns:
             A validated ``ScopingDecision`` (falling back to ``clarify`` if JSON
@@ -467,7 +648,13 @@ class ScopingRouter:
         """
         system_prompt = self._build_scoping_system_prompt()
         history_block = self._format_history(history)
+        context_prefix = (
+            f"Session context:\n{session_context}\n\n"
+            if session_context.strip()
+            else ""
+        )
         base_user_prompt = (
+            f"{context_prefix}"
             f"Recent conversation history:\n{history_block}\n\n"
             f"Current user request:\n{user_input}"
         )
@@ -551,7 +738,7 @@ class MultiAgentOrchestrator:
             clients mapped per agent role.
         chat_models_by_role (dict[ExecutorAgentRole, BaseChatModel]): Tool
             calling chat models mapped per executor role.
-        tools (list[BaseTool]): All 9 registered job-search tools.
+        tools (list[BaseTool]): All 11 registered job-search tools.
         scoping_router (ScopingRouter): Toolless scoping and synthesis router.
         executors (dict[ExecutorAgentRole, ScopedExecutorAgent]): Map from each
             executor role to its tool-restricted agent instance.
@@ -568,6 +755,7 @@ class MultiAgentOrchestrator:
         agent_llm_settings: AgentLLMSettings | None = None,
         llm_clients_by_role: Mapping[AgentRole, SupportsJsonCompletion] | None = None,
         chat_models_by_role: Mapping[ExecutorAgentRole, BaseChatModel] | None = None,
+        profile_cache_dir: Path | None = None,
     ) -> None:
         """Initialize the multi-agent orchestrator and compile its LangGraph.
 
@@ -582,7 +770,10 @@ class MultiAgentOrchestrator:
             agent_llm_settings: Optional resolved per-agent LLM settings.
             llm_clients_by_role: Optional per-role ``SupportsJsonCompletion`` map.
             chat_models_by_role: Optional per-executor ``BaseChatModel`` map.
+            profile_cache_dir: Optional directory for auto-saved session
+                ``CandidateProfile`` JSON files (defaults to ``.cache``).
         """
+        self._profile_cache_dir = profile_cache_dir or Path(".cache")
         self.agent_llm_settings = agent_llm_settings or (
             AgentLLMSettings.from_default(settings)
             if settings is not None
@@ -654,7 +845,7 @@ class MultiAgentOrchestrator:
         """Build and compile the multi-agent ``StateGraph(MultiAgentState)``.
 
         Returns:
-            Compiled LangGraph orchestrating scoping, dispatch, 4 executors,
+            Compiled LangGraph orchestrating scoping, dispatch, 5 executors,
             and response synthesis.
         """
 
@@ -671,20 +862,63 @@ class MultiAgentOrchestrator:
             user_input = state.get("user_input", "")
             history = list(state.get("messages") or [])
             prior_history = history[:-1] if history else []
+            thread_id = str(state.get("thread_id") or "default")
+            active_cv_path = str(state.get("active_cv_path") or "")
+            active_profile_path = str(state.get("active_profile_path") or "")
+            active_offers_path = str(state.get("active_offers_path") or "")
+            active_offers_count = int(state.get("active_offers_count") or 0)
+            profile_confirmed = bool(state.get("profile_confirmed", False))
+            profile_summary = str(state.get("active_profile_summary") or "")
+            suggested_profile_path = str(self._default_profile_path(thread_id))
+
+            offers_context = (
+                f"{active_offers_path} ({active_offers_count} offers)"
+                if active_offers_path
+                else "(none)"
+            )
+            session_context = "\n".join(
+                [
+                    f"- Active CV PDF: {active_cv_path or '(none)'}",
+                    f"- Active Profile JSON: {active_profile_path or '(none)'}",
+                    f"- Active Fetched Offers JSON: {offers_context}",
+                    f"- Profile Confirmed: {'yes' if profile_confirmed else 'no'}",
+                    f"- Candidate Highlights: {profile_summary or '(none)'}",
+                    f"- Suggested Profile Path: {suggested_profile_path}",
+                ]
+            )
             decision = self.scoping_router.route(
                 user_input=user_input,
                 history=prior_history,
+                session_context=session_context,
             )
             if decision.action in {"direct_reply", "clarify"}:
-                return {
+                final_reply = decision.reply
+                updates: dict[str, Any] = {
                     "decision_action": decision.action,
                     "decision_reasoning": decision.reasoning,
                     "pending_tasks": [],
                     "current_task_index": 0,
                     "traces": [],
-                    "final_reply": decision.reply,
-                    "messages": [AIMessage(content=decision.reply)],
                 }
+                if (
+                    decision.action == "direct_reply"
+                    and active_profile_path
+                    and not profile_confirmed
+                    and _is_confirmation_message(user_input)
+                ):
+                    updates["profile_confirmed"] = True
+                    menu = self.build_actions_menu()
+                    final_reply = (
+                        "Change confirmed. I have updated your profile with the "
+                        "latest details. How can I help you next?\n"
+                        "Would you like to search for jobs, or perhaps refine "
+                        "your CV?\n\n"
+                        f"{menu}"
+                    )
+                updates["final_reply"] = final_reply
+                updates["messages"] = [AIMessage(content=final_reply)]
+                return updates
+
             return {
                 "decision_action": "delegate",
                 "decision_reasoning": decision.reasoning,
@@ -712,11 +946,41 @@ class MultiAgentOrchestrator:
                 idx = int(state.get("current_task_index", 0))
                 task = tasks[idx]
                 traces = list(state.get("traces") or [])
-                context = "\n\n".join(
+                context_parts: list[str] = []
+                active_cv = str(state.get("active_cv_path") or "")
+                active_profile = str(state.get("active_profile_path") or "")
+                active_offers = str(state.get("active_offers_path") or "")
+                active_offers_count = int(state.get("active_offers_count") or 0)
+                include_cv = bool(
+                    active_cv
+                    and (role in {"agent_profile", "agent_cv"} or not active_profile)
+                )
+                include_offers = bool(
+                    active_offers and role in {"agent_matching", "agent_cv"}
+                )
+                if include_cv or active_profile or include_offers:
+                    session_lines = ["Active session context:"]
+                    if include_cv:
+                        session_lines.append(f"- Active CV PDF: {active_cv}")
+                    if active_profile:
+                        session_lines.append(f"- Active Profile JSON: {active_profile}")
+                    if include_offers:
+                        session_lines.append(
+                            f"- Active Fetched Offers JSON: {active_offers} "
+                            f"({active_offers_count} offers)"
+                        )
+                    context_parts.append("\n".join(session_lines))
+                prior_replies = "\n\n".join(
                     f"[{trace.agent}] {trace.reply}"
                     for trace in traces
                     if trace.reply.strip()
                 )
+                if prior_replies:
+                    context_parts.append(prior_replies)
+                raw_user_input = str(state.get("user_input") or "").strip()
+                if raw_user_input:
+                    context_parts.append(f"Original user message:\n{raw_user_input}")
+                context = "\n\n".join(context_parts)
                 trace = self.executors[role].execute(
                     instruction=task.instruction,
                     context=context,
@@ -731,23 +995,169 @@ class MultiAgentOrchestrator:
         def synthesize_node(state: MultiAgentState) -> dict[str, Any]:
             """Combine completed executor traces into one final reply.
 
+            Updates persisted session profile state when ``import_cv_profile``
+            or ``update_candidate_profile`` ran, and renders deterministic
+            CandidateProfile highlights cards when profile tools executed.
+
             Args:
                 state: Current ``MultiAgentState`` holding all executor traces.
 
             Returns:
-                State update setting ``final_reply`` and appending the
-                ``AIMessage``.
+                State update setting ``final_reply``, appending the
+                ``AIMessage``, and persisting any active profile metadata.
             """
             user_input = state.get("user_input", "")
             traces = list(state.get("traces") or [])
+            thread_id = str(state.get("thread_id") or "default")
+            profile_confirmed = bool(state.get("profile_confirmed", False))
+            active_profile_path = str(state.get("active_profile_path") or "")
+
             final_reply = self.scoping_router.synthesize(
                 user_input=user_input,
                 traces=traces,
             )
-            return {
-                "final_reply": final_reply,
-                "messages": [AIMessage(content=final_reply)],
+            state_updates: dict[str, Any] = {}
+
+            tool_events = [event for trace in traces for event in trace.tool_outputs]
+            invoked_tools = {
+                tool_name for trace in traces for tool_name in trace.tool_calls_made
             }
+            if (
+                active_profile_path
+                and not profile_confirmed
+                and any(t not in _PROFILE_ONLY_TOOLS for t in invoked_tools)
+            ):
+                profile_confirmed = True
+                state_updates["profile_confirmed"] = True
+
+            profile_block = ""
+            imported_events = [
+                e for e in tool_events if e.get("tool") == "import_cv_profile"
+            ]
+            updated_events = [
+                e for e in tool_events if e.get("tool") == "update_candidate_profile"
+            ]
+            viewed_events = [
+                e for e in tool_events if e.get("tool") == "get_candidate_profile"
+            ]
+            search_events = [
+                e for e in tool_events if e.get("tool") == "search_job_offers"
+            ]
+            if search_events:
+                search_payload = search_events[-1].get("output") or {}
+                raw_offers = search_payload.get("offers")
+                if isinstance(raw_offers, list) and raw_offers:
+                    offers_dest = self._default_offers_path(thread_id)
+                    offers_dest.parent.mkdir(parents=True, exist_ok=True)
+                    offers_dest.write_text(
+                        json.dumps(raw_offers, indent=2, ensure_ascii=False) + "\n",
+                        encoding="utf-8",
+                    )
+                    state_updates["active_offers_path"] = str(offers_dest)
+                    state_updates["active_offers_count"] = len(raw_offers)
+
+            if imported_events:
+                payload = imported_events[-1].get("output") or {}
+                raw_profile = payload.get("profile")
+                if isinstance(raw_profile, dict):
+                    profile = CandidateProfile.model_validate(raw_profile)
+                    saved_to = str(payload.get("saved_to") or "")
+                    if not saved_to:
+                        dest = self._default_profile_path(thread_id)
+                        CVProfileParser(llm_client=self._llm_client).save_profile_json(
+                            profile, dest
+                        )
+                        saved_to = str(dest)
+                    cv_path = str(payload.get("cv_path") or "")
+                    if cv_path:
+                        state_updates["active_cv_path"] = cv_path
+                    state_updates["active_profile_path"] = saved_to
+                    state_updates["profile_confirmed"] = False
+                    state_updates["active_profile_summary"] = _compact_profile_summary(
+                        profile
+                    )
+                    highlights = format_profile_highlights(profile, saved_to=saved_to)
+                    profile_block = (
+                        f"{highlights}\n\n"
+                        "Does everything look accurate?\n"
+                        "- Tell me anything you'd like to correct (for example: "
+                        "seniority, years of experience, contracts like CDI/CDD/"
+                        "Stage/Alternance/Internship/Apprenticeship/PhD, target "
+                        "roles, locations/mobility, work modes, or skills).\n"
+                        '- Or reply "confirm" to see available next actions.'
+                    )
+            elif updated_events:
+                payload = updated_events[-1].get("output") or {}
+                raw_profile = payload.get("profile")
+                if isinstance(raw_profile, dict):
+                    profile = CandidateProfile.model_validate(raw_profile)
+                    saved_to = str(
+                        payload.get("profile_path") or active_profile_path or ""
+                    )
+                    if saved_to:
+                        state_updates["active_profile_path"] = saved_to
+                    state_updates["active_profile_summary"] = _compact_profile_summary(
+                        profile
+                    )
+                    highlights = format_profile_highlights(
+                        profile,
+                        saved_to=saved_to or None,
+                    )
+                    footer = (
+                        "Updated! Anything else to fix, or what would you like "
+                        "to do next?"
+                        if profile_confirmed
+                        else (
+                            "Updated! Anything else to fix, or reply "
+                            '"confirm" to see available next actions?'
+                        )
+                    )
+                    profile_block = f"{highlights}\n\n{footer}"
+            elif viewed_events:
+                payload = viewed_events[-1].get("output") or {}
+                raw_profile = payload.get("profile")
+                if isinstance(raw_profile, dict):
+                    profile = CandidateProfile.model_validate(raw_profile)
+                    saved_to = str(
+                        payload.get("profile_path") or active_profile_path or ""
+                    )
+                    profile_block = format_profile_highlights(
+                        profile,
+                        saved_to=saved_to or None,
+                    )
+
+            if profile_block:
+                if len(traces) == 1:
+                    final_reply = profile_block
+                else:
+                    final_reply = f"{final_reply}\n\n{profile_block}"
+
+            draft_events = [
+                e for e in tool_events if e.get("tool") == "draft_application"
+            ]
+            if draft_events:
+                draft_payload = draft_events[-1].get("output") or {}
+                raw_draft = draft_payload.get("draft")
+                if isinstance(raw_draft, dict):
+                    draft_result = ApplicationDraftResult.model_validate(raw_draft)
+                    formatted_md = _format_draft_markdown(draft_result)
+                    saved_to = str(draft_payload.get("saved_to") or "")
+                    if not saved_to:
+                        dest = self._default_draft_path(thread_id)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_text(formatted_md, encoding="utf-8")
+                        saved_to = str(dest)
+                    draft_block = (
+                        f"{formatted_md.rstrip()}\n\nSaved draft to: {saved_to}"
+                    )
+                    if len(traces) == 1 and not profile_block:
+                        final_reply = draft_block
+                    else:
+                        final_reply = f"{final_reply}\n\n{draft_block}"
+
+            state_updates["final_reply"] = final_reply
+            state_updates["messages"] = [AIMessage(content=final_reply)]
+            return state_updates
 
         def route_after_scoping(state: MultiAgentState) -> str:
             """Route direct/clarify outcomes to END and delegations to dispatch.
@@ -798,6 +1208,7 @@ class MultiAgentOrchestrator:
             {
                 "agent_discovery": "agent_discovery",
                 "agent_matching": "agent_matching",
+                "agent_profile": "agent_profile",
                 "agent_cv": "agent_cv",
                 "agent_application": "agent_application",
                 "synthesize_response": "synthesize_response",
@@ -825,6 +1236,7 @@ class MultiAgentOrchestrator:
             {
                 "messages": [HumanMessage(content=message)],
                 "user_input": message,
+                "thread_id": thread_id,
                 "pending_tasks": [],
                 "current_task_index": 0,
                 "traces": [],
@@ -848,21 +1260,75 @@ class MultiAgentOrchestrator:
             thread_id=thread_id,
         )
 
-    def build_greeting(self) -> str:
-        """Build the startup greeting grouped by specialized agent domain.
+    def _default_profile_path(self, thread_id: str) -> Path:
+        """Compute the default local JSON path for a chat thread's profile.
+
+        Args:
+            thread_id: Checkpoint thread identifier.
 
         Returns:
-            Formatted greeting introducing the multi-agent assistant.
+            Gitignored local JSON path inside ``self._profile_cache_dir``.
+        """
+        safe_id = _SAFE_THREAD_ID_RE.sub("_", thread_id).strip("_") or "default"
+        return self._profile_cache_dir / f"profile_{safe_id}.local.json"
+
+    def _default_offers_path(self, thread_id: str) -> Path:
+        """Compute the default local JSON path for a thread's fetched offers.
+
+        Args:
+            thread_id: Checkpoint thread identifier.
+
+        Returns:
+            Gitignored local JSON path inside ``self._profile_cache_dir``.
+        """
+        safe_id = _SAFE_THREAD_ID_RE.sub("_", thread_id).strip("_") or "default"
+        return self._profile_cache_dir / f"offers_{safe_id}.local.json"
+
+    def _default_draft_path(self, thread_id: str) -> Path:
+        """Compute the default local Markdown path for a thread's latest draft.
+
+        Args:
+            thread_id: Checkpoint thread identifier.
+
+        Returns:
+            Gitignored local Markdown path inside ``self._profile_cache_dir``.
+        """
+        safe_id = _SAFE_THREAD_ID_RE.sub("_", thread_id).strip("_") or "default"
+        return self._profile_cache_dir / f"draft_{safe_id}.md"
+
+    def build_greeting(self) -> str:
+        """Build the CV-first startup greeting for interactive chat.
+
+        Returns:
+            Concise onboarding greeting asking for the candidate's PDF CV path.
+        """
+        return (
+            "Hello! I'm Job-Search-Agent, your AI job-search assistant.\n\n"
+            "Let's start by providing the path to your PDF CV file "
+            "(for example: my_cv.pdf) so I can parse it and extract your "
+            "CandidateProfile.\n\n"
+            "(Or tell me directly if you'd rather search job offers, research "
+            "a company, or use a sample profile first.)"
+        )
+
+    def build_actions_menu(self) -> str:
+        """Build the grouped post-onboarding actions menu.
+
+        Returns:
+            Formatted menu listing available capabilities across all agents
+            (omitting initial CV import since the profile is already ready).
         """
         tools_by_name = {tool.name: tool for tool in self.tools}
         descriptions_by_name = {
             descriptor.name: descriptor.description for descriptor in TOOL_CATALOG
         }
-        lines: list[str] = ["Hello! How can I help you today? I can help you with:"]
+        lines: list[str] = []
         for spec in EXECUTOR_AGENT_SPECS:
             role: ExecutorAgentRole = spec.role  # type: ignore[assignment]
             section_bullets: list[str] = []
             for tool_name in spec.allowed_tools:
+                if tool_name == "import_cv_profile":
+                    continue
                 if tool_name not in tools_by_name:
                     continue
                 label = (
@@ -873,10 +1339,10 @@ class MultiAgentOrchestrator:
                 section_bullets.append(f"- {label}")
             if section_bullets:
                 section_title = _GREETING_SECTION_TITLES.get(role, spec.display_name)
-                lines.append("")
+                if lines:
+                    lines.append("")
                 lines.append(f"{section_title}:")
                 lines.extend(section_bullets)
-        lines.extend(["", "Where do you want to start?"])
         return "\n".join(lines)
 
     def render_mermaid(self) -> str:
