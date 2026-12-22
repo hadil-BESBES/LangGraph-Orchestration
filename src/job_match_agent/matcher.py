@@ -3,17 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
 
-from pydantic import ValidationError
-
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
-from job_match_agent.models import (
-    CandidateProfile,
-    JobMatchResult,
-    JobOffer,
-    LLMJobEvaluation,
-)
+from job_match_agent.llm_client import SupportsJsonCompletion
+from job_match_agent.models import CandidateProfile, JobOffer
 
 
 class JobMatchAgent:
@@ -83,62 +75,3 @@ class JobMatchAgent:
             f"{json.dumps(user_payload, indent=2)}"
         )
         return system_prompt, user_prompt
-
-    def evaluate_job(self, profile: CandidateProfile, job: JobOffer) -> JobMatchResult:
-        """Score a single job offer against the candidate profile.
-
-        Args:
-            profile: Candidate profile used as the evaluation baseline.
-            job: Job offer to evaluate.
-
-        Returns:
-            A validated ``JobMatchResult`` with score, skill gaps, and pitch.
-
-        Raises:
-            LLMClientError: If the LLM response violates ``LLMJobEvaluation``.
-        """
-        system_prompt, user_prompt = self.build_prompts(profile, job)
-        raw_json = self._llm_client.complete_json(system_prompt, user_prompt)
-        try:
-            evaluation = LLMJobEvaluation.model_validate_json(raw_json)
-        except ValidationError as exc:
-            raise LLMClientError(
-                f"LLM output did not match expected evaluation schema: {exc}"
-            ) from exc
-
-        return JobMatchResult(
-            job=job,
-            score=evaluation.score,
-            matching_skills=evaluation.matching_skills,
-            missing_skills=evaluation.missing_skills,
-            criteria_alignment=evaluation.criteria_alignment,
-            tailored_pitch=evaluation.tailored_pitch,
-        )
-
-    def rank_jobs(
-        self,
-        profile: CandidateProfile,
-        jobs: Sequence[JobOffer],
-        min_score: int = 0,
-        on_progress: Callable[[int, int, JobOffer], None] | None = None,
-    ) -> list[JobMatchResult]:
-        """Evaluate, filter, and rank job offers from highest to lowest score.
-
-        Args:
-            profile: Candidate profile used for compatibility scoring.
-            jobs: Sequence of candidate job offers to evaluate.
-            min_score: Minimum score threshold (0-100) required to keep a result.
-            on_progress: Optional callback invoked before each offer evaluation
-                with ``(current_index, total_jobs, job)``.
-
-        Returns:
-            Evaluated ``JobMatchResult`` objects filtered and sorted descending.
-        """
-        total = len(jobs)
-        evaluated: list[JobMatchResult] = []
-        for idx, job in enumerate(jobs, start=1):
-            if on_progress is not None:
-                on_progress(idx, total, job)
-            evaluated.append(self.evaluate_job(profile, job))
-        filtered = [result for result in evaluated if result.score >= min_score]
-        return sorted(filtered, key=lambda result: result.score, reverse=True)
