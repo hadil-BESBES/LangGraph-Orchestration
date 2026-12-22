@@ -9,8 +9,8 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
-from job_match_agent.job_source import _matches_any_synonym
 from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
+from job_match_agent.matching.text import matches_any_synonym
 from job_match_agent.models import (
     ApplicationDraftPayload,
     ApplicationDraftResult,
@@ -123,7 +123,7 @@ class DraftCritic:
 
         anchors = [*profile.skills, *profile.target_roles, profile.title]
         if any(a.strip() for a in anchors) and not any(
-            _matches_any_synonym(draft_body, anchor)
+            matches_any_synonym(draft_body, anchor)
             for anchor in anchors
             if anchor.strip()
         ):

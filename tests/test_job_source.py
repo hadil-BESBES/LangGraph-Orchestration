@@ -317,7 +317,7 @@ def test_multi_source_aggregator_deduplicates_ranks_and_handles_errors() -> None
 
 def test_profile_relevance_score_uses_target_roles() -> None:
     """Stage-1 recall scoring should reward matches against profile.target_roles."""
-    from job_match_agent.job_source import _profile_relevance_score
+    from job_match_agent.matching.text import profile_relevance_score
     from job_match_agent.models import JobOffer
 
     profile = CandidateProfile(
@@ -339,14 +339,14 @@ def test_profile_relevance_score_uses_target_roles() -> None:
         company="Acme",
         description="Outbound sales.",
     )
-    assert _profile_relevance_score(matching_offer, profile) > _profile_relevance_score(
+    assert profile_relevance_score(matching_offer, profile) > profile_relevance_score(
         unrelated_offer, profile
     )
 
 
 def test_stage1_word_boundaries_and_synonyms() -> None:
     """Short skills must not substring-match; synonyms must match cleanly."""
-    from job_match_agent.job_source import _profile_relevance_score
+    from job_match_agent.matching.text import profile_relevance_score
     from job_match_agent.models import JobOffer
 
     profile = CandidateProfile(
@@ -365,7 +365,7 @@ def test_stage1_word_boundaries_and_synonyms() -> None:
         contract_type="Freelance",
         description="Good email training and HR coordination.",
     )
-    assert _profile_relevance_score(false_positive_offer, profile) == 0
+    assert profile_relevance_score(false_positive_offer, profile) == 0
 
     synonym_offer = JobOffer(
         id="syn-1",
@@ -377,12 +377,12 @@ def test_stage1_word_boundaries_and_synonyms() -> None:
             "Build Generative AI apps using Large Language Models and Go services."
         ),
     )
-    assert _profile_relevance_score(synonym_offer, profile) > 0
+    assert profile_relevance_score(synonym_offer, profile) > 0
 
 
 def test_stage1_seniority_location_and_excluded_terms_penalties() -> None:
     """Junior Paris CDI should outrank Staff US-only and penalize dealbreakers."""
-    from job_match_agent.job_source import _profile_relevance_score
+    from job_match_agent.matching.text import profile_relevance_score
     from job_match_agent.models import JobOffer
 
     profile = CandidateProfile(
@@ -428,9 +428,9 @@ def test_stage1_seniority_location_and_excluded_terms_penalties() -> None:
         experience_level="Junior",
         description="Unpaid role focused on outbound sales with Python and Docker.",
     )
-    s_paris = _profile_relevance_score(paris_junior, profile)
-    s_staff = _profile_relevance_score(staff_us_only, profile)
-    s_dealbreaker = _profile_relevance_score(dealbreaker_offer, profile)
+    s_paris = profile_relevance_score(paris_junior, profile)
+    s_staff = profile_relevance_score(staff_us_only, profile)
+    s_dealbreaker = profile_relevance_score(dealbreaker_offer, profile)
     assert s_paris > s_staff
     assert s_dealbreaker < s_paris - 15
 

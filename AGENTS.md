@@ -4,7 +4,7 @@
 
 `job-match-agent` is a Python CLI AI assistant that analyzes a candidate's profile and matches, scores, and ranks tailored job offers (`Agent IA assistant recherche d'emploi sur mesure selon profil candidat`).
 
-- **AI Compatibility (Local & BYOK)**: All LLM calls MUST use the OpenAI-compatible protocol (`LangChainOpenAIClient` via `langchain-openai` `ChatOpenAI`, or `OpenAICompatibleClient` via the `openai` SDK) so the tool works seamlessly with both local servers (e.g., Ollama at `http://localhost:11434/v1`) and Bring-Your-Own-Key (BYOK) cloud providers (OpenAI, Groq, OpenRouter, Mistral, etc.).
+- **AI Compatibility (Local & BYOK)**: All LLM calls MUST use the OpenAI-compatible protocol (`LangChainOpenAIClient` via `langchain-openai` `ChatOpenAI`) so the tool works seamlessly with both local servers (e.g., Ollama at `http://localhost:11434/v1`) and Bring-Your-Own-Key (BYOK) cloud providers (OpenAI, Groq, OpenRouter, Mistral, etc.).
 - **Configuration via Environment Variables**: Read AI connection settings from environment variables (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`), never from hardcoded values.
 
 ## Python & Architecture Standards

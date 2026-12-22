@@ -23,9 +23,9 @@ from job_match_agent.job_source import (
     JsonJobSource,
     MultiSourceJobAggregator,
     ProfileLoader,
-    _profile_relevance_score,
 )
 from job_match_agent.llm_client import SupportsJsonCompletion
+from job_match_agent.matching.text import profile_relevance_score
 from job_match_agent.models import (
     AgentLLMSettings,
     AgentRole,
@@ -424,7 +424,7 @@ def build_agent_tools(
             if profile is not None:
                 all_offers = JsonJobSource().load_jobs(Path(jobs_path), limit=None)
                 all_offers.sort(
-                    key=lambda offer: _profile_relevance_score(offer, profile),
+                    key=lambda offer: profile_relevance_score(offer, profile),
                     reverse=True,
                 )
                 offers = all_offers[:limit]

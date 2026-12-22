@@ -12,8 +12,8 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 from pypdf import PdfReader
 
-from job_match_agent.job_source import _matches_any_synonym
 from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
+from job_match_agent.matching.text import matches_any_synonym
 from job_match_agent.models import (
     ATSCheckItem,
     ATSCoachingPayload,
@@ -729,7 +729,7 @@ class DeterministicATSAuditor:
             target_keywords = _extract_offer_keywords(target_offer)
             if target_keywords:
                 for kw in target_keywords:
-                    if _matches_any_synonym(raw_text, kw):
+                    if matches_any_synonym(raw_text, kw):
                         matched_keywords.append(kw)
                     else:
                         missing_keywords.append(kw)

@@ -37,7 +37,7 @@ from job_match_agent.job_source import (
     RemoteOKJobSource,
     RemotiveJobSource,
 )
-from job_match_agent.llm_client import LangChainOpenAIClient, OpenAICompatibleClient
+from job_match_agent.llm_client import LangChainOpenAIClient
 from job_match_agent.matcher import JobMatchAgent
 from job_match_agent.mcp_server import create_mcp_server
 from job_match_agent.models import (
@@ -124,7 +124,6 @@ __all__ = [
     "MultiAgentOrchestrator",
     "MultiAgentTurnResult",
     "MultiSourceJobAggregator",
-    "OpenAICompatibleClient",
     "PdfTextExtractor",
     "ProfileLoader",
     "RemoteOKJobSource",

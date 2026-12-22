@@ -8,7 +8,6 @@ from typing import Protocol, TypeVar
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
-from openai import BadRequestError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 from job_match_agent.models import LLMSettings
@@ -71,93 +70,6 @@ def extract_json_object(raw_text: str) -> str:
         raise LLMClientError("Model response JSON root must be an object.")
 
     return json.dumps(parsed)
-
-
-class OpenAICompatibleClient:
-    """Client wrapping the OpenAI SDK for local (Ollama) and cloud BYOK endpoints.
-
-    Attributes:
-        settings (LLMSettings): Active endpoint configuration for LLM requests.
-    """
-
-    def __init__(self, settings: LLMSettings, client: OpenAI | None = None) -> None:
-        """Initialize the client with runtime settings and an optional SDK instance.
-
-        Args:
-            settings: Validated endpoint and model configuration.
-            client: Optional pre-configured ``OpenAI`` SDK client for testing.
-        """
-        self.settings = settings
-        self._client = client or OpenAI(
-            base_url=settings.base_url,
-            api_key=settings.api_key,
-            timeout=120.0,
-        )
-
-    def _request_completion(self, messages: list[dict[str, str]]) -> object:
-        """Execute a chat completion with automatic response_format fallback.
-
-        Args:
-            messages: List of chat message dictionaries (system and user).
-
-        Returns:
-            Raw chat completion response object from the OpenAI SDK.
-
-        Raises:
-            BadRequestError: If the endpoint rejects the request for reasons
-                unrelated to ``response_format``.
-        """
-        try:
-            return self._client.chat.completions.create(
-                model=self.settings.model,
-                temperature=self.settings.temperature,
-                messages=messages,
-                response_format={"type": "json_object"},
-            )
-        except BadRequestError as exc:
-            if "response_format" not in str(exc).lower():
-                raise
-            return self._client.chat.completions.create(
-                model=self.settings.model,
-                temperature=self.settings.temperature,
-                messages=messages,
-            )
-
-    def complete_json(self, system_prompt: str, user_prompt: str) -> str:
-        """Send a chat completion request and return a validated JSON object string.
-
-        Args:
-            system_prompt: System prompt instructing the model to output JSON.
-            user_prompt: User prompt containing the input payload.
-
-        Returns:
-            A normalized JSON object string extracted from the model response.
-
-        Raises:
-            LLMClientError: If the endpoint fails, returns no content, or emits
-                invalid JSON.
-        """
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ]
-        try:
-            response = self._request_completion(messages)
-        except Exception as exc:
-            raise LLMClientError(
-                f"Failed to query OpenAI-compatible endpoint "
-                f"({self.settings.base_url}): {exc}"
-            ) from exc
-
-        choices = getattr(response, "choices", None)
-        if not choices:
-            raise LLMClientError("Model response contained no choices.")
-
-        content = getattr(choices[0].message, "content", None)
-        if not content or not isinstance(content, str):
-            raise LLMClientError("Model response content was empty.")
-
-        return extract_json_object(content)
 
 
 def _extract_message_text(message: object) -> str:
