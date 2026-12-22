@@ -400,7 +400,11 @@ class ScopedExecutorAgent:
             "4. Never re-parse a PDF when Active Profile JSON is available: "
             "pass profile_path and leave cv_path unset for search_job_offers, "
             "match_and_rank_jobs, compare_cv_to_offer, analyze_skill_gaps, "
-            "and draft_application. Only pass cv_path to check_cv_ats.\n"
+            "and draft_application. Only pass cv_path to check_cv_ats. "
+            "For import_cv_profile, omit output_path unless the user "
+            "explicitly specified a custom destination file path (the "
+            "orchestrator auto-saves to session cache) and never invent "
+            "placeholder filenames.\n"
             "5. When calling update_candidate_profile, pass ONLY the fields "
             "the user explicitly asked to change, using comma-separated values "
             "for list fields (target_roles, contract_types, skills, "
@@ -574,9 +578,9 @@ class ScopingRouter:
             "Rules:\n"
             "- Onboarding: When the user provides a PDF CV file path (even a "
             'bare path like "my_cv.pdf"), ALWAYS delegate to agent_profile to '
-            "call import_cv_profile and save the JSON to the Suggested Profile "
-            "Path in Session context (unless the user specifies another output "
-            "path).\n"
+            "call import_cv_profile with pdf_path only, omitting output_path "
+            "unless the user explicitly specifies a destination file path "
+            "(the orchestrator auto-saves the JSON to the session cache).\n"
             "- View profile anytime: When the user asks to view, display, or "
             'check their CandidateProfile (e.g. "show my profile", '
             '"view candidate profile", "voir mon profil"), ALWAYS delegate to '
@@ -730,7 +734,7 @@ class ScopingRouter:
 
 
 class MultiAgentOrchestrator:
-    """LangGraph coordinator wiring ``scoping_agent`` to 4 isolated executors.
+    """LangGraph coordinator wiring ``scoping_agent`` to 5 isolated executors.
 
     Attributes:
         agent_llm_settings (AgentLLMSettings): Resolved per-agent LLM settings.
@@ -862,14 +866,12 @@ class MultiAgentOrchestrator:
             user_input = state.get("user_input", "")
             history = list(state.get("messages") or [])
             prior_history = history[:-1] if history else []
-            thread_id = str(state.get("thread_id") or "default")
             active_cv_path = str(state.get("active_cv_path") or "")
             active_profile_path = str(state.get("active_profile_path") or "")
             active_offers_path = str(state.get("active_offers_path") or "")
             active_offers_count = int(state.get("active_offers_count") or 0)
             profile_confirmed = bool(state.get("profile_confirmed", False))
             profile_summary = str(state.get("active_profile_summary") or "")
-            suggested_profile_path = str(self._default_profile_path(thread_id))
 
             offers_context = (
                 f"{active_offers_path} ({active_offers_count} offers)"
@@ -883,7 +885,6 @@ class MultiAgentOrchestrator:
                     f"- Active Fetched Offers JSON: {offers_context}",
                     f"- Profile Confirmed: {'yes' if profile_confirmed else 'no'}",
                     f"- Candidate Highlights: {profile_summary or '(none)'}",
-                    f"- Suggested Profile Path: {suggested_profile_path}",
                 ]
             )
             decision = self.scoping_router.route(
@@ -1064,9 +1065,9 @@ class MultiAgentOrchestrator:
                     saved_to = str(payload.get("saved_to") or "")
                     if not saved_to:
                         dest = self._default_profile_path(thread_id)
-                        CVProfileParser(llm_client=self._llm_client).save_profile_json(
-                            profile, dest
-                        )
+                        CVProfileParser(
+                            llm_client=self.llm_clients_by_role["agent_profile"]
+                        ).save_profile_json(profile, dest)
                         saved_to = str(dest)
                     cv_path = str(payload.get("cv_path") or "")
                     if cv_path:

@@ -136,6 +136,18 @@ TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
 )
 
 
+_PLACEHOLDER_OUTPUT_PATHS = frozenset(
+    {
+        "suggested profile path",
+        "active profile json",
+        "active cv pdf",
+        "active fetched offers json",
+        "none",
+        "null",
+    }
+)
+
+
 def _split_csv_arg(raw_value: str | None) -> list[str]:
     """Split a comma-separated string argument into stripped non-empty tokens.
 
@@ -148,6 +160,30 @@ def _split_csv_arg(raw_value: str | None) -> list[str]:
     if not raw_value:
         return []
     return [part.strip() for part in raw_value.split(",") if part.strip()]
+
+
+def _sanitize_output_path(output_path: str | None) -> str | None:
+    """Return a valid output path or ``None`` for blank/placeholder labels.
+
+    Guards against smaller local models copying prompt context labels such as
+    ``"Suggested Profile Path"`` or ``"<path>"`` literally as filenames.
+
+    Args:
+        output_path: Optional output file path supplied by a tool caller.
+
+    Returns:
+        Cleaned path string when safe to write, otherwise ``None``.
+    """
+    if not output_path:
+        return None
+    cleaned = output_path.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("<") and cleaned.endswith(">"):
+        return None
+    if cleaned.lower() in _PLACEHOLDER_OUTPUT_PATHS:
+        return None
+    return cleaned
 
 
 def _format_draft_markdown(result: ApplicationDraftResult) -> str:
@@ -291,7 +327,7 @@ def build_agent_tools(
             per-agent metadata reporting.
 
     Returns:
-        Ordered list of 9 ``BaseTool`` instances matching ``TOOL_CATALOG``.
+        Ordered list of 11 ``BaseTool`` instances matching ``TOOL_CATALOG``.
     """
     active_agent_settings = agent_llm_settings or (
         AgentLLMSettings.from_default(settings)
@@ -305,7 +341,8 @@ def build_agent_tools(
         return role_clients.get(role, llm_client)
 
     active_orchestrator = orchestrator or JobMatchOrchestrator(
-        llm_client=_client_for("agent_matching")
+        llm_client=_client_for("agent_matching"),
+        cv_parser=CVProfileParser(llm_client=_client_for("agent_profile")),
     )
 
     @tool
@@ -412,8 +449,9 @@ def build_agent_tools(
         parser = CVProfileParser(llm_client=_client_for("agent_profile"))
         profile = parser.parse_pdf(Path(pdf_path))
         saved_to: str | None = None
-        if output_path:
-            written = parser.save_profile_json(profile, Path(output_path))
+        safe_output_path = _sanitize_output_path(output_path)
+        if safe_output_path:
+            written = parser.save_profile_json(profile, Path(safe_output_path))
             saved_to = str(written)
         return {
             "profile": profile.model_dump(),

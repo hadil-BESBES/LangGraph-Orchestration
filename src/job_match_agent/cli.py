@@ -130,6 +130,52 @@ def _parse_csv(raw_value: str) -> list[str]:
     return [part.strip() for part in raw_value.split(",") if part.strip()]
 
 
+def _mask_secret(value: str) -> str:
+    """Return a masked representation of a secret value for log output.
+
+    Args:
+        value: Raw secret string such as an API key.
+
+    Returns:
+        Redacted string preserving ``"ollama"`` and hiding sensitive characters.
+    """
+    if value == "ollama":
+        return "ollama"
+    if len(value) <= 4:
+        return "***"
+    return f"{value[:3]}***"
+
+
+def _redact_cli_args(raw_args: Sequence[str]) -> list[str]:
+    """Mask ``--api-key`` values in CLI argument lists before logging to disk.
+
+    Handles both ``--api-key <value>`` and ``--api-key=<value>`` forms.
+
+    Args:
+        raw_args: Raw CLI arguments passed to ``JobAgentCLI.run()``.
+
+    Returns:
+        Copy of ``raw_args`` with any API key values redacted.
+    """
+    redacted: list[str] = []
+    redact_next = False
+    for arg in raw_args:
+        if redact_next:
+            redacted.append(_mask_secret(arg))
+            redact_next = False
+            continue
+        if arg == "--api-key":
+            redacted.append(arg)
+            redact_next = True
+            continue
+        if arg.startswith("--api-key="):
+            secret = arg.split("=", 1)[1]
+            redacted.append(f"--api-key={_mask_secret(secret)}")
+            continue
+        redacted.append(arg)
+    return redacted
+
+
 class JobAgentCLI:
     """Object-oriented CLI runner for the job-match-agent assistant.
 
@@ -941,7 +987,7 @@ class JobAgentCLI:
         Returns:
             Process exit code (``0`` on success).
         """
-        settings = self._resolve_settings(args, role="agent_cv")
+        settings = self._resolve_settings(args, role="agent_profile")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
         self._console.print(
             "[dim]Extracting text and generating structured profile from "
@@ -1023,8 +1069,13 @@ class JobAgentCLI:
         """
         settings = self._resolve_settings(args, role="agent_matching")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
+        profile_settings = self._resolve_settings(args, role="agent_profile")
+        profile_client = self._llm_client or LangChainOpenAIClient(
+            settings=profile_settings
+        )
         orchestrator = JobMatchOrchestrator(
             llm_client=client,
+            cv_parser=CVProfileParser(llm_client=profile_client),
             on_progress=lambda job: self._console.print(
                 f"[dim]Evaluating job: {job.title} @ {job.company}...[/dim]"
             ),
@@ -1133,8 +1184,13 @@ class JobAgentCLI:
 
         settings = self._resolve_settings(args, role="agent_matching")
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
+        profile_settings = self._resolve_settings(args, role="agent_profile")
+        profile_client = self._llm_client or LangChainOpenAIClient(
+            settings=profile_settings
+        )
         orchestrator = JobMatchOrchestrator(
             llm_client=client,
+            cv_parser=CVProfileParser(llm_client=profile_client),
             on_progress=lambda job: self._console.print(
                 f"[dim]Scoring compatibility vs {job.title} @ {job.company}...[/dim]"
             ),
@@ -1230,7 +1286,7 @@ class JobAgentCLI:
         app_client = self._llm_client or LangChainOpenAIClient(settings=app_settings)
 
         if args.cv is not None:
-            cv_settings = self._resolve_settings(args, role="agent_cv")
+            cv_settings = self._resolve_settings(args, role="agent_profile")
             cv_client = self._llm_client or LangChainOpenAIClient(settings=cv_settings)
             self._console.print(
                 f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
@@ -1350,10 +1406,14 @@ class JobAgentCLI:
         client = self._llm_client or LangChainOpenAIClient(settings=settings)
 
         if args.cv is not None:
+            profile_settings = self._resolve_settings(args, role="agent_profile")
+            profile_client = self._llm_client or LangChainOpenAIClient(
+                settings=profile_settings
+            )
             self._console.print(
                 f"[dim]Extracting candidate profile from {args.cv}...[/dim]"
             )
-            base_profile = CVProfileParser(llm_client=client).parse_pdf(args.cv)
+            base_profile = CVProfileParser(llm_client=profile_client).parse_pdf(args.cv)
         else:
             base_profile = ProfileLoader().load(args.profile)
 
@@ -1875,7 +1935,9 @@ class JobAgentCLI:
         if self._injected_console is None:
             LIVE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             mirror_file = LIVE_LOG_PATH.open("a", encoding="utf-8")
-            mirror_file.write(f"\n$ {self.prog} {' '.join(raw_args)}\n")
+            mirror_file.write(
+                f"\n$ {self.prog} {' '.join(_redact_cli_args(raw_args))}\n"
+            )
             mirror_file.flush()
             self._console = Console(
                 file=_TeeStream(sys.stdout, mirror_file),

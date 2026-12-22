@@ -1,4 +1,4 @@
-"""Offline unit tests for scoping + 4 specialized executor multi-agent graph."""
+"""Offline unit tests for scoping + 5 specialized executor multi-agent graph."""
 
 from __future__ import annotations
 
@@ -96,7 +96,9 @@ def test_agent_specs_cover_all_eleven_tools_with_zero_overlap() -> None:
     assert set(seen_tools) == {d.name for d in TOOL_CATALOG}
 
 
-def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping() -> None:
+def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping(
+    tmp_path: Path,
+) -> None:
     """ScopedExecutorAgent should bind only allowed tools and reject misconfig."""
     all_tools = build_agent_tools(
         llm_client=_FakeToolBackendLLM(),
@@ -122,6 +124,7 @@ def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping() -> None
         settings=LLMSettings(),
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
+        profile_cache_dir=tmp_path,
     )
     for role, executor in orchestrator.executors.items():
         assert executor.tool_names == AGENT_SPECS_BY_ROLE[role].allowed_tools
@@ -177,7 +180,9 @@ def test_scoping_router_retries_and_falls_back_to_clarify() -> None:
     assert "clarify" in fallback.reply.lower()
 
 
-def test_multi_agent_direct_reply_and_clarify_skip_executors() -> None:
+def test_multi_agent_direct_reply_and_clarify_skip_executors(
+    tmp_path: Path,
+) -> None:
     """Greetings and clarifications should end at scoping_agent with 0 tools."""
     scoping_llm = _ScriptedScopingLLM(
         [
@@ -205,6 +210,7 @@ def test_multi_agent_direct_reply_and_clarify_skip_executors() -> None:
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
         scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
     )
 
     turn1 = orchestrator.chat("Hello!", thread_id="t-direct")
@@ -317,6 +323,7 @@ def test_multi_agent_single_executor_discovery_and_cv_routing(
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
         scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
     )
 
     disc_turn = orchestrator.chat("Find local Python jobs", thread_id="single-1")
@@ -444,6 +451,7 @@ def test_multi_agent_sequential_multi_step_and_memory(tmp_path: Path) -> None:
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
         scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
     )
 
     turn1 = orchestrator.chat("Audit my CV and find jobs", thread_id="multi-1")
@@ -463,6 +471,7 @@ def test_multi_agent_sequential_multi_step_and_memory(tmp_path: Path) -> None:
 
 def test_mermaid_topology_and_cli_agents_graph_chat(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Mermaid graph and CLI agents/graph/chat commands should work end-to-end."""
     fake_chat_model = MagicMock()
@@ -525,6 +534,7 @@ def test_mermaid_topology_and_cli_agents_graph_chat(
         settings=LLMSettings(),
         llm_client=_FakeCLIScopingLLM(),
         chat_model=fake_chat_model,
+        profile_cache_dir=tmp_path,
     )
     menu = orchestrator.build_actions_menu()
     assert menu.startswith("Job Discovery:")
@@ -935,7 +945,9 @@ def test_multi_agent_chains_fetched_offers_to_matching_and_hides_cv_path(
     assert "Active CV PDF:" not in seen_contexts["matching"]
 
 
-def test_executor_receives_multiline_offer_and_recovers_from_tool_value_error() -> None:
+def test_executor_receives_multiline_offer_and_recovers_from_tool_value_error(
+    tmp_path: Path,
+) -> None:
     """Executors should get full verbatim user input and survive ToolNode errors."""
     multiline_offer = (
         "match and score this offer with my profile:\n"
@@ -1026,6 +1038,7 @@ def test_executor_receives_multiline_offer_and_recovers_from_tool_value_error() 
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
         scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
     )
 
     turn = orchestrator.chat(multiline_offer, thread_id="paste-recover-1")
@@ -1417,3 +1430,118 @@ def test_multi_agent_implicit_confirmation_on_direct_action(
 
     orchestrator.chat("what now?", thread_id="implicit-1")
     assert "Profile Confirmed: yes" in scoping_llm.prompts[2]
+
+
+def test_import_cv_profile_ignores_placeholder_output_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Placeholder output_path labels must not create files in cwd."""
+    from job_match_agent.cv_parser import PdfTextExtractor
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        PdfTextExtractor,
+        "extract_text",
+        lambda self, path: "Samira Benali - AI Engineer - CDI Paris",
+    )
+
+    class _ImportBackendLLM:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            del system_prompt, user_prompt
+            return json.dumps(
+                {
+                    "name": "Samira Benali",
+                    "title": "AI Engineer",
+                    "target_roles": ["AI Engineer"],
+                    "experience_level": "Junior",
+                    "years_experience": 2,
+                    "skills": ["Python", "LangGraph"],
+                    "keywords": ["Python", "CDI"],
+                    "domains": ["AI"],
+                    "contract_types": ["CDI"],
+                    "preferred_locations": ["Paris"],
+                    "work_modes": ["Hybrid"],
+                    "languages": ["English"],
+                    "summary": "AI engineer.",
+                }
+            )
+
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_profile",
+                            "instruction": "Import fake_cv.pdf.",
+                        }
+                    ],
+                    "reasoning": "Onboarding.",
+                }
+            ),
+        ]
+    )
+
+    step = 0
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        del tools
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            nonlocal step
+            last = messages[-1]
+            if getattr(last, "type", "") == "tool":
+                return AIMessage(content="Profile imported.")
+            step += 1
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "import_cv_profile",
+                        "args": {
+                            "pdf_path": "fake_cv.pdf",
+                            "output_path": "Suggested Profile Path",
+                        },
+                        "id": "call_imp_placeholder",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    cache_dir = tmp_path / "cache"
+    orchestrator = MultiAgentOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_ImportBackendLLM(),
+        chat_model=fake_chat_model,
+        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        profile_cache_dir=cache_dir,
+    )
+
+    turn = orchestrator.chat("fake_cv.pdf", thread_id="safe-path-1")
+    assert turn.tool_calls_made == ["import_cv_profile"]
+    assert "Suggested Profile Path" not in scoping_llm.prompts[0]
+    assert not (tmp_path / "Suggested Profile Path").exists()
+    assert (cache_dir / "profile_safe-path-1.local.json").is_file()
+
+    tools = {
+        t.name: t
+        for t in build_agent_tools(
+            llm_client=_ImportBackendLLM(),
+            settings=LLMSettings(),
+        )
+    }
+    angle_result = tools["import_cv_profile"].invoke(
+        {"pdf_path": "fake_cv.pdf", "output_path": "<Suggested Profile Path>"}
+    )
+    assert angle_result["saved_to"] is None
+    assert not (tmp_path / "<Suggested Profile Path>").exists()
