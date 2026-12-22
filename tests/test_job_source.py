@@ -342,3 +342,153 @@ def test_profile_relevance_score_uses_target_roles() -> None:
     assert _profile_relevance_score(matching_offer, profile) > _profile_relevance_score(
         unrelated_offer, profile
     )
+
+
+def test_stage1_word_boundaries_and_synonyms() -> None:
+    """Short skills must not substring-match; synonyms must match cleanly."""
+    from job_match_agent.job_source import _profile_relevance_score
+    from job_match_agent.models import JobOffer
+
+    profile = CandidateProfile(
+        name="Hadil",
+        title="AI Engineer",
+        experience_level="Junior",
+        years_experience=2,
+        skills=["AI", "Go", "R", "GenAI", "LLMs"],
+        contract_types=["CDI"],
+    )
+    false_positive_offer = JobOffer(
+        id="fp-1",
+        title="Office Manager",
+        company="MailCo",
+        location="Berlin",
+        contract_type="Freelance",
+        description="Good email training and HR coordination.",
+    )
+    assert _profile_relevance_score(false_positive_offer, profile) == 0
+
+    synonym_offer = JobOffer(
+        id="syn-1",
+        title="Permanent Junior Developer",
+        company="GenCo",
+        location="Paris",
+        contract_type="Permanent",
+        description=(
+            "Build Generative AI apps using Large Language Models and Go services."
+        ),
+    )
+    assert _profile_relevance_score(synonym_offer, profile) > 0
+
+
+def test_stage1_seniority_location_and_excluded_terms_penalties() -> None:
+    """Junior Paris CDI should outrank Staff US-only and penalize dealbreakers."""
+    from job_match_agent.job_source import _profile_relevance_score
+    from job_match_agent.models import JobOffer
+
+    profile = CandidateProfile(
+        name="Camille",
+        title="Python AI Engineer",
+        target_roles=["AI Engineer"],
+        experience_level="Junior",
+        years_experience=1,
+        skills=["Python", "Docker", "AWS"],
+        contract_types=["CDI"],
+        preferred_locations=["Paris"],
+        mobility="Île-de-France",
+        work_modes=["Hybrid"],
+        excluded_terms=["unpaid", "sales"],
+    )
+    paris_junior = JobOffer(
+        id="good-fit",
+        title="Junior AI Engineer",
+        company="ParisTech",
+        location="Paris",
+        work_mode="Hybrid",
+        contract_type="CDI",
+        experience_level="Junior",
+        description="Python, Docker, and AWS services.",
+    )
+    staff_us_only = JobOffer(
+        id="mismatch",
+        title="Staff AI Engineer",
+        company="USCorp",
+        location="Remote (US only)",
+        work_mode="Remote",
+        contract_type="Full-time",
+        experience_level="Staff",
+        description="US only role. Python, Docker, and AWS services.",
+    )
+    dealbreaker_offer = JobOffer(
+        id="bad-fit",
+        title="Junior AI Engineer",
+        company="ColdCall",
+        location="Paris",
+        work_mode="Hybrid",
+        contract_type="CDI",
+        experience_level="Junior",
+        description="Unpaid role focused on outbound sales with Python and Docker.",
+    )
+    s_paris = _profile_relevance_score(paris_junior, profile)
+    s_staff = _profile_relevance_score(staff_us_only, profile)
+    s_dealbreaker = _profile_relevance_score(dealbreaker_offer, profile)
+    assert s_paris > s_staff
+    assert s_dealbreaker < s_paris - 15
+
+
+def test_multi_source_aggregator_fetches_concurrently_and_deterministically() -> None:
+    """Multiple sources should run concurrently and preserve deterministic counts."""
+    import threading
+
+    from job_match_agent.job_source import BaseJobSource
+    from job_match_agent.models import JobOffer
+
+    barrier = threading.Barrier(2, timeout=2.0)
+    entered_lock = threading.Lock()
+    entered_order: list[str] = []
+
+    class _BarrierJobSource(BaseJobSource):
+        def __init__(self, name: str, offer: JobOffer | None = None) -> None:
+            super().__init__()
+            self.source_name = name
+            self._offer = offer
+
+        def fetch_jobs(
+            self,
+            keyword: str | None = None,
+            profile: CandidateProfile | None = None,
+            limit: int = 5,
+        ) -> list[JobOffer]:
+            del keyword, profile, limit
+            with entered_lock:
+                entered_order.append(self.source_name)
+            barrier.wait()
+            if self._offer is None:
+                raise ValueError("upstream timeout")
+            return [self._offer]
+
+    shared_offer = JobOffer(
+        id="shared-1",
+        title="AI Engineer",
+        company="SharedCo",
+        description="Python and LangGraph.",
+        source="src_a",
+    )
+    dup_offer = JobOffer(
+        id="dup-2",
+        title="AI Engineer",
+        company="SharedCo",
+        description="Duplicate posting from src_b.",
+        source="src_b",
+    )
+    aggregator = MultiSourceJobAggregator(
+        sources=[
+            _BarrierJobSource("src_a", shared_offer),
+            _BarrierJobSource("src_b", dup_offer),
+        ]
+    )
+    jobs = aggregator.fetch_jobs(limit=5)
+    assert len(entered_order) == 2
+    assert len(jobs) == 1
+    assert jobs[0].source == "src_a"
+    assert aggregator.last_source_counts == {"src_a": 1, "src_b": 1}
+    assert aggregator.last_errors == []
