@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Protocol, TypeVar
+from urllib.parse import urlparse
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
@@ -32,6 +33,24 @@ class SupportsJsonCompletion(Protocol):
         Returns:
             A serialized JSON object string.
         """
+
+
+_LOCAL_OLLAMA_HOSTS: frozenset[str] = frozenset(
+    {"localhost", "127.0.0.1", "0.0.0.0", "host.docker.internal"}
+)
+
+
+def _is_local_ollama_endpoint(base_url: str) -> bool:
+    """Return True when ``base_url`` targets a local Ollama HTTP endpoint.
+
+    Args:
+        base_url: OpenAI-compatible endpoint base URL.
+
+    Returns:
+        ``True`` if host is local and port is ``11434``, else ``False``.
+    """
+    parsed = urlparse(base_url)
+    return parsed.hostname in _LOCAL_OLLAMA_HOSTS and parsed.port == 11434
 
 
 def extract_json_object(raw_text: str) -> str:
@@ -123,13 +142,25 @@ class LangChainOpenAIClient:
             chat_model: Optional pre-configured ``BaseChatModel`` for testing.
         """
         self.settings = settings
-        self._chat_model: BaseChatModel = chat_model or ChatOpenAI(
-            base_url=settings.base_url,
-            api_key=settings.api_key,
-            model=settings.model,
-            temperature=settings.temperature,
-            timeout=120.0,
-        )
+        if chat_model is not None:
+            self._chat_model: BaseChatModel = chat_model
+        elif _is_local_ollama_endpoint(settings.base_url):
+            self._chat_model = ChatOpenAI(
+                base_url=settings.base_url,
+                api_key=settings.api_key,
+                model=settings.model,
+                temperature=settings.temperature,
+                timeout=120.0,
+                reasoning_effort="none",
+            )
+        else:
+            self._chat_model = ChatOpenAI(
+                base_url=settings.base_url,
+                api_key=settings.api_key,
+                model=settings.model,
+                temperature=settings.temperature,
+                timeout=120.0,
+            )
 
     def _invoke_with_json_fallback(self, messages: list[BaseMessage]) -> object:
         """Invoke the chat model with ``json_object`` mode and plain fallback.
