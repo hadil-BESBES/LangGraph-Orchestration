@@ -18,19 +18,20 @@
   </p>
 </div>
 
-**Job-Search-Agent** automates bilingual **English / French** job hunting (`CDI`, `CDD`, `Full-time`, `Internship`, `Alternance`, `PhD`). It parses your PDF CV locally, audits ATS compatibility (`0–100%`), fetches offers across **7 job boards**, scores fit with a grounded **100-pt rubric**, builds upskilling roadmaps, and drafts tailored cover letters and outreach — **without inventing credentials**.
+**Job-Search-Agent** is a bilingual (**English / French**) multi-agent CLI assistant built with **LangGraph** that handles the repetitive parts of a real job search—without fabricating credentials or auto-applying on your behalf. It parses your PDF CV locally, audits ATS compatibility (`0–100%`), searches **7 live job boards** concurrently, scores fit with a grounded **100-point rubric**, builds weekly upskilling roadmaps, and drafts tailored cover letters and outreach.
 
-Runs **100% locally** on Ollama (RGPD-friendly) or with any **OpenAI-compatible BYOK provider** (OpenAI, Groq, Mistral, OpenRouter).
+Runs **100% locally on Ollama** (`gemma4:e4b` by default, GDPR/RGPD-friendly) or with any **OpenAI-compatible BYOK provider** (OpenAI, Groq, Mistral, OpenRouter)—including **hybrid per-agent routing** so you can keep raw PDF parsing local while assigning specialized models to scoring or drafting.
 
 ---
 
 ## Key Features
 
-- **Multi-Agent LangGraph Orchestration:** A toolless `scoping_agent` routes requests to 5 strictly allowlisted executors (`profile`, `discovery`, `matching`, `cv`, `application`), each configurable with its own model and API key.
-- **Grounded Scoring & Shared Critique Loop:** Parallel `Send` fan-out, optional human-in-the-loop `interrupt()` review, and a reusable `generate → critique → retry` runner catch hallucinations, placeholders, and seniority/dealbreaker conflicts.
-- **Bilingual PDF CV Parsing & Hybrid ATS Audit (`0–100%`):** Extracts structured profiles (`experiences`, `education`, `certifications`, `excluded_terms`) and audits parseability, EN/FR headings, layout risks, and offer keywords (works offline with `--no-llm`).
-- **7 Live Job Boards + Company Intel:** Concurrent search and Stage-1 pre-ranking across 5 zero-key global boards (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`) plus optional `Adzuna` (FR/EU) and `France Travail API v2`, with DuckDuckGo company tech-stack research.
-- **Tailored Applications & Skill-Gap Roadmaps:** Produces grounded CV bullet rewrites, weekly upskilling plans, cover letters, recruiter emails, and LinkedIn messages.
+- **Multi-Agent LangGraph Orchestration:** A toolless `scoping_agent` routes requests to 5 strictly allowlisted executors (`profile`, `discovery`, `matching`, `cv`, `application`), each configurable with its own model, base URL, and API key.
+- **Grounded Scoring & Shared Critique Loop:** Parallel `Send` fan-out, optional human-in-the-loop `interrupt()` review, deterministic `EvaluationCritic` grounding (CV evidence verification, dealbreaker `excluded_terms`, and seniority checks), and a reusable `CritiqueLoopRunner` (`generate → critique → retry`) across matching, ATS coaching, skill gaps, and outreach drafting.
+- **Ollama-Safe Structured Outputs:** Automatically disables hidden thinking mode (`reasoning_effort="none"`) on local Ollama endpoints (`:11434`) with structured-output → `json_object` → fenced-JSON fallback and real-LLM Pydantic v2 coercion.
+- **Bilingual PDF CV Parsing & Hybrid ATS Audit (`0–100%`):** Extracts structured profiles (`experiences`, `education`, `certifications`, `excluded_terms`) and audits parseability, EN/FR headings, layout risks, and offer keywords (works completely offline with `--no-llm`).
+- **7 Live Job Boards + Company Intel:** Concurrent search and deterministic Stage-1 pre-ranking across 5 zero-key global boards (`Arbeitnow`, `Remotive`, `Jobicy`, `Himalayas`, `RemoteOK`) plus optional `Adzuna` (FR/EU) and `France Travail API v2`, with DuckDuckGo company tech-stack research.
+- **Tailored Applications & Skill-Gap Roadmaps:** Produces grounded CV bullet rewrites, weekly upskilling plans, cover letters, recruiter emails, and LinkedIn outreach—never submits applications automatically.
 
 ---
 
@@ -164,7 +165,7 @@ LLM_MODEL=gemma4:e4b
 LLM_TEMPERATURE=0.2
 ```
 
-Every agent inherits from `LLM_*` unless overridden:
+Every agent inherits from `LLM_*` unless overridden. **100% Local Ollama** keeps all PII and CV data on-device, while **Hybrid mode** keeps raw PDF parsing local on Ollama and routes structured tasks (scoring, coaching, drafting) to your chosen BYOK endpoints:
 
 | Prefix | Recommended Tier |
 |---|---|
@@ -193,7 +194,7 @@ LangGraph-Orchestration/
 ├── src/job_match_agent/
 │   ├── cli.py                           # Rich CLI runner & live log redaction
 │   ├── models.py                        # Pydantic v2 contracts with real-LLM coercion
-│   ├── llm_client.py                    # LangChainOpenAIClient (Ollama & BYOK fallback)
+│   ├── llm_client.py                    # LangChainOpenAIClient (Ollama reasoning_effort="none" & BYOK JSON fallback)
 │   ├── cv_parser.py                     # Line-aware PDF CV parser & EN/FR normalization
 │   ├── ats_checker.py                   # Hybrid deterministic + coached ATS auditor
 │   ├── job_source.py                    # Local JSON + 5 zero-key & 2 FR/EU job boards
@@ -229,7 +230,7 @@ LangGraph-Orchestration/
 
 ## Quality & Privacy
 
-- **Privacy-by-Design:** Local Ollama keeps CVs 100% on-premise; external job boards and DuckDuckGo only receive search keywords or company names. `.env`, `*.pdf`, `*.local.json`, and `.cache/` are gitignored and scanned by `betterleaks`.
+- **Privacy-by-Design:** 100% local Ollama keeps all CV and PII data strictly on-device; hybrid per-agent routing keeps raw PDF parsing local while sending only structured context to chosen BYOK endpoints. External job boards and DuckDuckGo only receive search keywords or company names. `.env`, `*.pdf`, `*.local.json`, and `.cache/` are gitignored and scanned by `betterleaks`.
 - **Grounded & Safe:** Never fabricates candidate credentials and never submits applications automatically.
 - **Automated CI Guardrails:** `black`, `ruff` (Google docstrings), `pre-commit` + `betterleaks`, **116 offline `pytest` tests** in GitHub Actions CI, and **8 opt-in live LLM accuracy evals** (`@pytest.mark.eval`).
 
