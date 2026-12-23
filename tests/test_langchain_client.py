@@ -36,6 +36,17 @@ def test_langchain_client_structured_invoke_happy_path() -> None:
         method="json_mode",
     )
 
+    local_client = LangChainOpenAIClient(settings=LLMSettings())
+    assert getattr(local_client._chat_model, "reasoning_effort", None) == "none"
+    cloud_client = LangChainOpenAIClient(
+        settings=LLMSettings(
+            base_url="https://api.openai.com/v1",
+            api_key="sk-test",
+            model="gpt-4o-mini",
+        )
+    )
+    assert getattr(cloud_client._chat_model, "reasoning_effort", None) is None
+
 
 def test_langchain_client_structured_invoke_falls_back_to_raw_json() -> None:
     """structured_invoke should fall back to complete_json if json_mode fails."""
