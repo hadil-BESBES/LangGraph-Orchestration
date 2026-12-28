@@ -74,10 +74,9 @@ def create_mcp_server(
         RuntimeError: If any built LangChain tool lacks an underlying callable
             ``func`` attribute.
     """
-    active_agent_settings = agent_llm_settings or (
-        AgentLLMSettings.from_default(settings)
-        if settings is not None
-        else AgentLLMSettings.from_env()
+    active_agent_settings = AgentLLMSettings.resolve(
+        settings=settings,
+        agent_llm_settings=agent_llm_settings,
     )
     active_settings = settings or active_agent_settings.default
 

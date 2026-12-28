@@ -1294,31 +1294,15 @@ class JobAgentCLI:
             base_profile = ProfileLoader().load(args.profile)
 
         profile = self._apply_profile_overrides(base_profile, args)
-        loader = SingleOfferLoader()
-        if args.offer_url:
-            offer = loader.load_from_url(
-                args.offer_url,
-                title=args.offer_title,
-                company=args.offer_company,
-                location=args.offer_location,
-                contract_type=args.offer_contract,
-            )
-        elif args.offer_file:
-            offer = loader.load_from_file(
-                args.offer_file,
-                title=args.offer_title,
-                company=args.offer_company,
-                location=args.offer_location,
-                contract_type=args.offer_contract,
-            )
-        else:
-            offer = loader.from_text(
-                args.offer_text,
-                title=args.offer_title or "Provided Job Offer",
-                company=args.offer_company or "Provided Company",
-                location=args.offer_location or "Unspecified",
-                contract_type=args.offer_contract or "Unspecified",
-            )
+        offer = SingleOfferLoader().load(
+            offer_url=args.offer_url,
+            offer_file=args.offer_file,
+            offer_text=args.offer_text,
+            title=args.offer_title,
+            company=args.offer_company,
+            location=args.offer_location,
+            contract_type=args.offer_contract,
+        )
 
         self._console.print(
             f"[dim]Drafting application for {offer.title} @ {offer.company}...[/dim]"
@@ -1416,36 +1400,16 @@ class JobAgentCLI:
             base_profile = ProfileLoader().load(args.profile)
 
         profile = self._apply_profile_overrides(base_profile, args)
-        loader = SingleOfferLoader()
-
-        if args.offer_url:
+        if args.offer_url or args.offer_file or args.offer_text:
             jobs = [
-                loader.load_from_url(
-                    args.offer_url,
+                SingleOfferLoader().load(
+                    offer_url=args.offer_url,
+                    offer_file=args.offer_file,
+                    offer_text=args.offer_text,
                     title=args.offer_title,
                     company=args.offer_company,
                     location=args.offer_location,
                     contract_type=args.offer_contract,
-                )
-            ]
-        elif args.offer_file:
-            jobs = [
-                loader.load_from_file(
-                    args.offer_file,
-                    title=args.offer_title,
-                    company=args.offer_company,
-                    location=args.offer_location,
-                    contract_type=args.offer_contract,
-                )
-            ]
-        elif args.offer_text:
-            jobs = [
-                loader.from_text(
-                    args.offer_text,
-                    title=args.offer_title or "Provided Job Offer",
-                    company=args.offer_company or "Provided Company",
-                    location=args.offer_location or "Unspecified",
-                    contract_type=args.offer_contract or "Unspecified",
                 )
             ]
         elif args.live:
@@ -1637,26 +1601,17 @@ class JobAgentCLI:
             settings = self._resolve_settings(args, role="agent_cv")
             llm_client = self._llm_client or LangChainOpenAIClient(settings=settings)
 
-        target_offer = None
-        loader = SingleOfferLoader()
-        if args.offer_url:
-            target_offer = loader.load_from_url(
-                args.offer_url,
+        target_offer = (
+            SingleOfferLoader().load(
+                offer_url=args.offer_url,
+                offer_file=args.offer_file,
+                offer_text=args.offer_text,
                 title=args.offer_title,
                 company=args.offer_company,
             )
-        elif args.offer_file:
-            target_offer = loader.load_from_file(
-                args.offer_file,
-                title=args.offer_title,
-                company=args.offer_company,
-            )
-        elif args.offer_text:
-            target_offer = loader.from_text(
-                args.offer_text,
-                title=args.offer_title or "Provided Job Offer",
-                company=args.offer_company or "Provided Company",
-            )
+            if (args.offer_url or args.offer_file or args.offer_text)
+            else None
+        )
 
         self._console.print(f"[dim]Auditing ATS compatibility for {args.cv}...[/dim]")
         checker = ATSCompatibilityChecker(llm_client=llm_client)

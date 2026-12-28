@@ -124,8 +124,6 @@ class AgentSpec(BaseModel):
         recommended_tier (str): Suggested model capability tier for this role.
         execution_mode (ExecutionMode): Runtime graph pattern for this role
             (``router``, ``react``, or deterministic ``workflow``).
-        default_temperature (float): Recommended sampling temperature for the
-            role in ``[0.0, 2.0]``.
     """
 
     model_config = ConfigDict(frozen=True, str_strip_whitespace=True)
@@ -137,7 +135,6 @@ class AgentSpec(BaseModel):
     allowed_tools: tuple[str, ...] = Field(default_factory=tuple)
     recommended_tier: str = Field(default="")
     execution_mode: ExecutionMode = Field(default="react")
-    default_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
 
 
 AGENT_LLM_ENV_PREFIXES: dict[AgentRole, str] = {
@@ -201,6 +198,28 @@ class AgentLLMSettings(BaseModel):
             default=settings,
             by_role={role: settings for role in AGENT_LLM_ENV_PREFIXES},
         )
+
+    @classmethod
+    def resolve(
+        cls,
+        *,
+        settings: LLMSettings | None = None,
+        agent_llm_settings: AgentLLMSettings | None = None,
+    ) -> AgentLLMSettings:
+        """Resolve explicit per-agent settings, shared settings, or env defaults.
+
+        Args:
+            settings: Optional shared ``LLMSettings`` fallback.
+            agent_llm_settings: Optional pre-resolved ``AgentLLMSettings``.
+
+        Returns:
+            Validated ``AgentLLMSettings`` ready for per-role client wiring.
+        """
+        if agent_llm_settings is not None:
+            return agent_llm_settings
+        if settings is not None:
+            return cls.from_default(settings)
+        return cls.from_env()
 
     @classmethod
     def from_env(

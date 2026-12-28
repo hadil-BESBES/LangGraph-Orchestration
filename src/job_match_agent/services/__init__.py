@@ -3,6 +3,7 @@
 from job_match_agent.services.application_drafter import (
     ApplicationDrafter,
     DraftCritic,
+    format_draft_markdown,
 )
 from job_match_agent.services.ats_checker import (
     ATSCoachingCritic,
@@ -39,6 +40,7 @@ from job_match_agent.services.llm_client import (
     LLMClientError,
     SupportsJsonCompletion,
     extract_json_object,
+    invoke_structured,
 )
 from job_match_agent.services.offer_loader import SingleOfferLoader
 from job_match_agent.services.offer_scorer import OfferScorer
@@ -77,7 +79,9 @@ __all__ = [
     "SkillGapCritic",
     "SupportsJsonCompletion",
     "extract_json_object",
+    "format_draft_markdown",
     "format_profile_highlights",
+    "invoke_structured",
     "normalize_contract_types",
     "normalize_work_modes",
 ]

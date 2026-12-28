@@ -114,8 +114,6 @@ def test_agent_specs_cover_all_eleven_tools_with_zero_overlap() -> None:
     assert AGENT_REGISTRY["agent_cv"].execution_mode == "react"
     assert AGENT_REGISTRY["agent_matching"].execution_mode == "workflow"
     assert AGENT_REGISTRY["agent_application"].execution_mode == "workflow"
-    assert AGENT_REGISTRY["scoping_agent"].default_temperature == 0.0
-    assert AGENT_REGISTRY["agent_application"].default_temperature == 0.4
 
 
 def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping(

@@ -199,11 +199,18 @@ def test_multi_agent_orchestrator_wires_heterogeneous_models_and_keys(
     assert scoping_client.settings.model == "llama-3.1-8b-instant"
     assert scoping_client.settings.api_key == "groq-token-1111"
 
-    matching_chat = orchestrator.chat_models_by_role["agent_matching"]
-    assert isinstance(matching_chat, ChatOpenAI)
-    assert matching_chat.model_name == "gpt-4o-mini"
-    assert matching_chat.openai_api_base == "https://api.openai.com/v1"
-    assert matching_chat.openai_api_key.get_secret_value() == "match-token-2222"
+    # Workflow roles use llm_clients_by_role directly — no unused ChatOpenAI wrappers.
+    assert set(orchestrator.chat_models_by_role.keys()) == {
+        "agent_profile",
+        "agent_discovery",
+        "agent_cv",
+    }
+
+    matching_client = orchestrator.llm_clients_by_role["agent_matching"]
+    assert isinstance(matching_client, LangChainOpenAIClient)
+    assert matching_client.settings.model == "gpt-4o-mini"
+    assert matching_client.settings.base_url == "https://api.openai.com/v1"
+    assert matching_client.settings.api_key == "match-token-2222"
 
     profile_chat = orchestrator.chat_models_by_role["agent_profile"]
     assert isinstance(profile_chat, ChatOpenAI)
@@ -215,10 +222,10 @@ def test_multi_agent_orchestrator_wires_heterogeneous_models_and_keys(
     assert cv_chat.model_name == "gemma4:e4b"
     assert cv_chat.openai_api_base == "http://localhost:11434/v1"
 
-    app_chat = orchestrator.chat_models_by_role["agent_application"]
-    assert isinstance(app_chat, ChatOpenAI)
-    assert app_chat.model_name == "mistral-large-latest"
-    assert app_chat.temperature == 0.4
+    app_client = orchestrator.llm_clients_by_role["agent_application"]
+    assert isinstance(app_client, LangChainOpenAIClient)
+    assert app_client.settings.model == "mistral-large-latest"
+    assert app_client.settings.temperature == 0.4
 
 
 def test_build_agent_tools_routes_to_per_role_clients_and_masks_keys(

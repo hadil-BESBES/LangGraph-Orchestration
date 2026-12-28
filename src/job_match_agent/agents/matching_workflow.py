@@ -12,7 +12,6 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Send, interrupt
-from pydantic import ValidationError
 
 from job_match_agent.graph.critique_loop import build_critique_graph
 from job_match_agent.graph.state import MatchingState, WorkerScoreState
@@ -31,7 +30,11 @@ from job_match_agent.services.job_boards import (
     MultiSourceJobAggregator,
     ProfileLoader,
 )
-from job_match_agent.services.llm_client import LLMClientError, SupportsJsonCompletion
+from job_match_agent.services.llm_client import (
+    LLMClientError,
+    SupportsJsonCompletion,
+    invoke_structured,
+)
 from job_match_agent.services.offer_loader import SingleOfferLoader
 from job_match_agent.services.offer_scorer import OfferScorer
 from job_match_agent.services.text_matching import (
@@ -188,37 +191,6 @@ class EvaluationCritic:
         )
 
 
-def _evaluate_with_client(
-    llm_client: SupportsJsonCompletion,
-    system_prompt: str,
-    user_prompt: str,
-) -> LLMJobEvaluation:
-    """Evaluate prompts using ``structured_invoke`` when available, else JSON mode.
-
-    Args:
-        llm_client: Active LLM client implementing ``SupportsJsonCompletion``.
-        system_prompt: System instructions for structured job scoring.
-        user_prompt: Serialized candidate and offer payload.
-
-    Returns:
-        Validated ``LLMJobEvaluation`` payload.
-
-    Raises:
-        LLMClientError: If the model output violates ``LLMJobEvaluation``.
-    """
-    structured_fn = getattr(llm_client, "structured_invoke", None)
-    if callable(structured_fn):
-        return structured_fn(LLMJobEvaluation, system_prompt, user_prompt)
-
-    raw_json = llm_client.complete_json(system_prompt, user_prompt)
-    try:
-        return LLMJobEvaluation.model_validate_json(raw_json)
-    except ValidationError as exc:
-        raise LLMClientError(
-            f"LLM output did not match expected evaluation schema: {exc}"
-        ) from exc
-
-
 def build_worker_nodes(
     llm_client: SupportsJsonCompletion,
     critic: EvaluationCritic,
@@ -266,7 +238,13 @@ def build_worker_nodes(
             )
 
         try:
-            evaluation = _evaluate_with_client(llm_client, system_prompt, user_prompt)
+            evaluation = invoke_structured(
+                llm_client,
+                LLMJobEvaluation,
+                system_prompt,
+                user_prompt,
+                error_label="expected evaluation",
+            )
         except LLMClientError as exc:
             if attempt >= max_retries:
                 raise
@@ -597,41 +575,20 @@ class MatchingWorkflow:
 
     def _load_single_offer(self, state: MatchingState) -> dict[str, object]:
         overrides = state.get("offer_overrides") or {}
-        title = overrides.get("title")
-        company = overrides.get("company")
-        location = overrides.get("location")
-        contract_type = overrides.get("contract_type")
-
-        offer_url = state.get("offer_url")
-        offer_file = state.get("offer_file")
-        offer_text = state.get("offer_text")
-
-        if offer_url:
-            offer = self._offer_loader.load_from_url(
-                offer_url,
-                title=title,
-                company=company,
-                location=location,
-                contract_type=contract_type,
+        try:
+            offer = self._offer_loader.load(
+                offer_url=state.get("offer_url"),
+                offer_file=state.get("offer_file"),
+                offer_text=state.get("offer_text"),
+                title=overrides.get("title"),
+                company=overrides.get("company"),
+                location=overrides.get("location"),
+                contract_type=overrides.get("contract_type"),
             )
-        elif offer_file is not None:
-            offer = self._offer_loader.load_from_file(
-                Path(offer_file),
-                title=title,
-                company=company,
-                location=location,
-                contract_type=contract_type,
-            )
-        elif offer_text:
-            offer = self._offer_loader.from_text(
-                offer_text,
-                title=title or "Provided Job Offer",
-                company=company or "Provided Company",
-                location=location or "Unspecified",
-                contract_type=contract_type or "Unspecified",
-            )
-        else:
-            raise ValueError("Provide --offer-url, --offer-file, or --offer-text.")
+        except ValueError as exc:
+            raise ValueError(
+                "Provide --offer-url, --offer-file, or --offer-text."
+            ) from exc
 
         return {
             "candidate_jobs": [offer],

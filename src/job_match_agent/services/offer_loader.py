@@ -121,6 +121,61 @@ class SingleOfferLoader:
         """
         self._http_client = http_client
 
+    def load(
+        self,
+        *,
+        offer_url: str | None = None,
+        offer_file: Path | str | None = None,
+        offer_text: str | None = None,
+        title: str | None = None,
+        company: str | None = None,
+        location: str | None = None,
+        contract_type: str | None = None,
+    ) -> JobOffer:
+        """Load a single ``JobOffer`` from URL, file path, or inline text.
+
+        Args:
+            offer_url: External HTTP/HTTPS URL of the job posting.
+            offer_file: Local file path (``.json``, ``.txt``, or ``.md``).
+            offer_text: Raw inline job offer description text.
+            title: Optional job title fallback or override.
+            company: Optional company name fallback or override.
+            location: Optional work location fallback or override.
+            contract_type: Optional contract type fallback or override.
+
+        Returns:
+            Validated ``JobOffer`` loaded from the first supplied input.
+
+        Raises:
+            ValueError: If none of ``offer_url``, ``offer_file``, or
+                ``offer_text`` is provided.
+        """
+        if offer_url:
+            return self.load_from_url(
+                offer_url,
+                title=title,
+                company=company,
+                location=location,
+                contract_type=contract_type,
+            )
+        if offer_file is not None:
+            return self.load_from_file(
+                Path(offer_file),
+                title=title,
+                company=company,
+                location=location,
+                contract_type=contract_type,
+            )
+        if offer_text:
+            return self.from_text(
+                offer_text,
+                title=title or "Provided Job Offer",
+                company=company or "Provided Company",
+                location=location or "Unspecified",
+                contract_type=contract_type or "Unspecified",
+            )
+        raise ValueError("Provide offer_url, offer_file, or offer_text.")
+
     def from_text(
         self,
         text: str,

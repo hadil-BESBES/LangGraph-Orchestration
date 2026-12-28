@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from langchain_core.tools import BaseTool, tool
+from pydantic import BaseModel
 
 from job_match_agent.agents.matching_workflow import MatchingWorkflow
 from job_match_agent.config.llm_config import AgentLLMSettings, AgentRole, LLMSettings
 from job_match_agent.models import (
-    ApplicationDraftResult,
     ATSCompatibilityReport,
     CandidateProfile,
     CompanyResearchBrief,
     SkillGapReport,
     ToolDescriptor,
 )
-from job_match_agent.services.application_drafter import ApplicationDrafter
+from job_match_agent.services.application_drafter import (
+    ApplicationDrafter,
+    format_draft_markdown,
+)
 from job_match_agent.services.ats_checker import ATSCompatibilityChecker
 from job_match_agent.services.company_researcher import CompanyResearcher
 from job_match_agent.services.cv_parser import (
@@ -185,26 +189,33 @@ def _sanitize_output_path(output_path: str | None) -> str | None:
     return cleaned
 
 
-def _format_draft_markdown(result: ApplicationDraftResult) -> str:
-    """Format an ``ApplicationDraftResult`` as a readable Markdown document.
+def _write_artifact(
+    output_path: str | None,
+    payload: BaseModel,
+    markdown_fn: Callable[[Any], str],
+) -> str | None:
+    """Persist a Pydantic artifact as JSON (``.json``) or Markdown.
 
     Args:
-        result: Completed application draft bundle.
+        output_path: Optional destination file path.
+        payload: Validated Pydantic model instance to serialize.
+        markdown_fn: Formatter returning Markdown when suffix is not ``.json``.
 
     Returns:
-        Markdown-formatted text containing all drafted sections.
+        Saved destination path string, or ``None`` when ``output_path`` is unset.
     """
-    points = "\n".join(f"- {point}" for point in result.key_talking_points) or "- None"
-    return (
-        f"# Application Draft — {result.job.title} @ {result.job.company}\n\n"
-        f"**Candidate:** {result.candidate_name}  \n"
-        f"**Tone:** {result.tone} | **Language:** {result.language}\n\n"
-        f"## Subject Line\n{result.subject_line}\n\n"
-        f"## Key Talking Points\n{points}\n\n"
-        f"## Cover Letter\n{result.cover_letter}\n\n"
-        f"## Recruiter Email\n{result.recruiter_email}\n\n"
-        f"## LinkedIn Message\n{result.linkedin_message}\n"
-    )
+    if not output_path:
+        return None
+    dest = Path(output_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.suffix.lower() == ".json":
+        dest.write_text(
+            json.dumps(payload.model_dump(), indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+    else:
+        dest.write_text(markdown_fn(payload), encoding="utf-8")
+    return str(dest)
 
 
 def _format_skill_gap_markdown(report: SkillGapReport) -> str:
@@ -328,10 +339,9 @@ def build_agent_tools(
     Returns:
         Ordered list of 11 ``BaseTool`` instances matching ``TOOL_CATALOG``.
     """
-    active_agent_settings = agent_llm_settings or (
-        AgentLLMSettings.from_default(settings)
-        if settings is not None
-        else AgentLLMSettings.from_env()
+    active_agent_settings = AgentLLMSettings.resolve(
+        settings=settings,
+        agent_llm_settings=agent_llm_settings,
     )
     active_settings = settings or active_agent_settings.default
     role_clients = dict(llm_clients_by_role or {})
@@ -608,8 +618,7 @@ def build_agent_tools(
             data["keywords"] = merged_keywords
 
         updated = CandidateProfile.model_validate(data)
-        parser = CVProfileParser(llm_client=_client_for("agent_profile"))
-        written = parser.save_profile_json(updated, path)
+        written = CVProfileParser.save_profile_json(updated, path)
         return {
             "profile": updated.model_dump(),
             "profile_path": str(written),
@@ -777,25 +786,13 @@ def build_agent_tools(
         else:
             profile = ProfileLoader().load(Path(profile_path))
 
-        loader = SingleOfferLoader()
-        if offer_url:
-            job = loader.load_from_url(
-                offer_url,
-                title=offer_title,
-                company=offer_company,
-            )
-        elif offer_file:
-            job = loader.load_from_file(
-                Path(offer_file),
-                title=offer_title,
-                company=offer_company,
-            )
-        else:
-            job = loader.from_text(
-                str(offer_text),
-                title=offer_title or "Provided Job Offer",
-                company=offer_company or "Provided Company",
-            )
+        job = SingleOfferLoader().load(
+            offer_url=offer_url,
+            offer_file=offer_file,
+            offer_text=offer_text,
+            title=offer_title,
+            company=offer_company,
+        )
 
         drafter = ApplicationDrafter(llm_client=_client_for("agent_application"))
         result = drafter.draft(
@@ -806,20 +803,7 @@ def build_agent_tools(
             max_retries=max_retries,
         )
 
-        saved_to: str | None = None
-        if output_path:
-            dest = Path(output_path)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.suffix.lower() == ".json":
-                dest.write_text(
-                    json.dumps(result.model_dump(), indent=2, ensure_ascii=False)
-                    + "\n",
-                    encoding="utf-8",
-                )
-            else:
-                dest.write_text(_format_draft_markdown(result), encoding="utf-8")
-            saved_to = str(dest)
-
+        saved_to = _write_artifact(output_path, result, format_draft_markdown)
         return {"draft": result.model_dump(), "saved_to": saved_to}
 
     @tool
@@ -866,13 +850,14 @@ def build_agent_tools(
         else:
             profile = ProfileLoader().load(Path(profile_path))
 
-        loader = SingleOfferLoader()
-        if offer_url:
-            jobs = [loader.load_from_url(offer_url)]
-        elif offer_file:
-            jobs = [loader.load_from_file(Path(offer_file))]
-        elif offer_text:
-            jobs = [loader.from_text(offer_text)]
+        if offer_url or offer_file or offer_text:
+            jobs = [
+                SingleOfferLoader().load(
+                    offer_url=offer_url,
+                    offer_file=offer_file,
+                    offer_text=offer_text,
+                )
+            ]
         elif live:
             source_list = _split_csv_arg(sources) or ["all"]
             aggregator = MultiSourceJobAggregator.from_names(source_list)
@@ -892,20 +877,7 @@ def build_agent_tools(
             max_retries=max_retries,
         )
 
-        saved_to: str | None = None
-        if output_path:
-            dest = Path(output_path)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.suffix.lower() == ".json":
-                dest.write_text(
-                    json.dumps(report.model_dump(), indent=2, ensure_ascii=False)
-                    + "\n",
-                    encoding="utf-8",
-                )
-            else:
-                dest.write_text(_format_skill_gap_markdown(report), encoding="utf-8")
-            saved_to = str(dest)
-
+        saved_to = _write_artifact(output_path, report, _format_skill_gap_markdown)
         return {"report": report.model_dump(), "saved_to": saved_to}
 
     @tool
@@ -938,22 +910,9 @@ def build_agent_tools(
             summarize=summarize,
         )
 
-        saved_to: str | None = None
-        if output_path:
-            dest = Path(output_path)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.suffix.lower() == ".json":
-                dest.write_text(
-                    json.dumps(brief.model_dump(), indent=2, ensure_ascii=False) + "\n",
-                    encoding="utf-8",
-                )
-            else:
-                dest.write_text(
-                    _format_company_research_markdown(brief),
-                    encoding="utf-8",
-                )
-            saved_to = str(dest)
-
+        saved_to = _write_artifact(
+            output_path, brief, _format_company_research_markdown
+        )
         return {"brief": brief.model_dump(), "saved_to": saved_to}
 
     @tool
@@ -981,14 +940,15 @@ def build_agent_tools(
         Returns:
             Dictionary containing the serialized ``report`` and ``saved_to`` path.
         """
-        target_offer = None
-        loader = SingleOfferLoader()
-        if offer_url:
-            target_offer = loader.load_from_url(offer_url)
-        elif offer_file:
-            target_offer = loader.load_from_file(Path(offer_file))
-        elif offer_text:
-            target_offer = loader.from_text(offer_text)
+        target_offer = (
+            SingleOfferLoader().load(
+                offer_url=offer_url,
+                offer_file=offer_file,
+                offer_text=offer_text,
+            )
+            if (offer_url or offer_file or offer_text)
+            else None
+        )
 
         checker = ATSCompatibilityChecker(
             llm_client=_client_for("agent_cv") if use_llm else None,
@@ -1000,20 +960,7 @@ def build_agent_tools(
             max_retries=max_retries,
         )
 
-        saved_to: str | None = None
-        if output_path:
-            dest = Path(output_path)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.suffix.lower() == ".json":
-                dest.write_text(
-                    json.dumps(report.model_dump(), indent=2, ensure_ascii=False)
-                    + "\n",
-                    encoding="utf-8",
-                )
-            else:
-                dest.write_text(_format_ats_report_markdown(report), encoding="utf-8")
-            saved_to = str(dest)
-
+        saved_to = _write_artifact(output_path, report, _format_ats_report_markdown)
         return {"report": report.model_dump(), "saved_to": saved_to}
 
     return [

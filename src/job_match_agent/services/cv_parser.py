@@ -760,7 +760,8 @@ class CVProfileParser:
         cv_text = self._text_extractor.extract_text(pdf_path)
         return self.parse_text(cv_text)
 
-    def save_profile_json(self, profile: CandidateProfile, output_path: Path) -> Path:
+    @staticmethod
+    def save_profile_json(profile: CandidateProfile, output_path: Path) -> Path:
         """Persist a validated CandidateProfile as formatted JSON.
 
         Args:

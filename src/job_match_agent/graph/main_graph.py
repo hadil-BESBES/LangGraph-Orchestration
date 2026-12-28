@@ -51,7 +51,6 @@ from job_match_agent.config.llm_config import (
 from job_match_agent.graph.state import ChatBlackboardState
 from job_match_agent.graph.tools import TOOL_CATALOG, build_agent_tools
 from job_match_agent.models import (
-    ApplicationDraftResult,
     ATSCompatibilityReport,
     CandidateProfile,
     ExecutorTrace,
@@ -152,10 +151,9 @@ class MainOrchestrator:
             application_workflow: Optional pre-built ``ApplicationWorkflow`` override.
         """
         self._profile_cache_dir = profile_cache_dir or Path(".cache")
-        self.agent_llm_settings = agent_llm_settings or (
-            AgentLLMSettings.from_default(settings)
-            if settings is not None
-            else AgentLLMSettings.from_env()
+        self.agent_llm_settings = AgentLLMSettings.resolve(
+            settings=settings,
+            agent_llm_settings=agent_llm_settings,
         )
         self._settings = settings or self.agent_llm_settings.default
 
@@ -196,8 +194,7 @@ class MainOrchestrator:
 
         explicit_chat_models = dict(chat_models_by_role or {})
         self.chat_models_by_role: dict[ExecutorAgentRole, BaseChatModel] = {}
-        for spec in EXECUTOR_AGENT_SPECS:
-            exec_role: ExecutorAgentRole = spec.role  # type: ignore[assignment]
+        for exec_role in _REACT_ROLES:
             if exec_role in explicit_chat_models:
                 self.chat_models_by_role[exec_role] = explicit_chat_models[exec_role]
             elif chat_model is not None:
@@ -212,7 +209,6 @@ class MainOrchestrator:
                     timeout=120.0,
                 )
 
-        self._chat_model = self.chat_models_by_role["agent_discovery"]
         self.router_agent = router_agent or RouterAgent(
             llm_client=self.llm_clients_by_role["scoping_agent"]
         )
@@ -315,9 +311,7 @@ class MainOrchestrator:
                     saved_to = str(payload.get("saved_to") or "")
                     if not saved_to:
                         dest = self._default_profile_path(thread_id)
-                        CVProfileParser(
-                            llm_client=self.llm_clients_by_role["agent_profile"]
-                        ).save_profile_json(profile, dest)
+                        CVProfileParser.save_profile_json(profile, dest)
                         saved_to = str(dest)
                     cv_path = str(payload.get("cv_path") or "")
                     if cv_path:
@@ -594,74 +588,55 @@ class MainOrchestrator:
                 e for e in tool_events if e.get("tool") == "draft_application"
             ]
 
+            profile = state.get("candidate_profile")
             profile_block = ""
-            if imported_events:
-                payload = imported_events[-1].get("output") or {}
-                raw_profile = payload.get("profile")
-                if isinstance(raw_profile, dict):
-                    profile = CandidateProfile.model_validate(raw_profile)
-                    saved_to = active_profile_path or str(payload.get("saved_to") or "")
-                    highlights = format_profile_highlights(profile, saved_to=saved_to)
-                    profile_block = (
-                        f"{highlights}\n\n"
-                        "Does everything look accurate?\n"
-                        "- Tell me anything you'd like to correct (for example: "
-                        "seniority, years of experience, contracts like CDI/CDD/"
-                        "Stage/Alternance/Internship/Apprenticeship/PhD, target "
-                        "roles, locations/mobility, work modes, or skills).\n"
-                        '- Or reply "confirm" to see available next actions.'
+            if imported_events and profile is not None:
+                highlights = format_profile_highlights(
+                    profile,
+                    saved_to=active_profile_path or None,
+                )
+                profile_block = (
+                    f"{highlights}\n\n"
+                    "Does everything look accurate?\n"
+                    "- Tell me anything you'd like to correct (for example: "
+                    "seniority, years of experience, contracts like CDI/CDD/"
+                    "Stage/Alternance/Internship/Apprenticeship/PhD, target "
+                    "roles, locations/mobility, work modes, or skills).\n"
+                    '- Or reply "confirm" to see available next actions.'
+                )
+            elif updated_events and profile is not None:
+                highlights = format_profile_highlights(
+                    profile,
+                    saved_to=active_profile_path or None,
+                )
+                footer = (
+                    "Updated! Anything else to fix, or what would you like "
+                    "to do next?"
+                    if profile_confirmed
+                    else (
+                        "Updated! Anything else to fix, or reply "
+                        '"confirm" to see available next actions?'
                     )
-            elif updated_events:
-                payload = updated_events[-1].get("output") or {}
-                raw_profile = payload.get("profile")
-                if isinstance(raw_profile, dict):
-                    profile = CandidateProfile.model_validate(raw_profile)
-                    saved_to = str(
-                        payload.get("profile_path") or active_profile_path or ""
-                    )
-                    highlights = format_profile_highlights(
-                        profile,
-                        saved_to=saved_to or None,
-                    )
-                    footer = (
-                        "Updated! Anything else to fix, or what would you like "
-                        "to do next?"
-                        if profile_confirmed
-                        else (
-                            "Updated! Anything else to fix, or reply "
-                            '"confirm" to see available next actions?'
-                        )
-                    )
-                    profile_block = f"{highlights}\n\n{footer}"
-            elif viewed_events:
-                payload = viewed_events[-1].get("output") or {}
-                raw_profile = payload.get("profile")
-                if isinstance(raw_profile, dict):
-                    profile = CandidateProfile.model_validate(raw_profile)
-                    saved_to = str(
-                        payload.get("profile_path") or active_profile_path or ""
-                    )
-                    profile_block = format_profile_highlights(
-                        profile,
-                        saved_to=saved_to or None,
-                    )
+                )
+                profile_block = f"{highlights}\n\n{footer}"
+            elif viewed_events and profile is not None:
+                profile_block = format_profile_highlights(
+                    profile,
+                    saved_to=active_profile_path or None,
+                )
 
             draft_block = ""
-            if draft_events:
+            draft_result = state.get("application_draft")
+            if draft_events and draft_result is not None:
                 draft_payload = draft_events[-1].get("output") or {}
-                raw_draft = draft_payload.get("draft")
-                if isinstance(raw_draft, dict):
-                    draft_result = ApplicationDraftResult.model_validate(raw_draft)
-                    formatted_md = format_draft_markdown(draft_result)
-                    saved_to = str(draft_payload.get("saved_to") or "")
-                    if not saved_to:
-                        dest = self._default_draft_path(thread_id)
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        dest.write_text(formatted_md, encoding="utf-8")
-                        saved_to = str(dest)
-                    draft_block = (
-                        f"{formatted_md.rstrip()}\n\nSaved draft to: {saved_to}"
-                    )
+                formatted_md = format_draft_markdown(draft_result)
+                saved_to = str(draft_payload.get("saved_to") or "")
+                if not saved_to:
+                    dest = self._default_draft_path(thread_id)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(formatted_md, encoding="utf-8")
+                    saved_to = str(dest)
+                draft_block = f"{formatted_md.rstrip()}\n\nSaved draft to: {saved_to}"
 
             if len(traces) == 1:
                 if profile_block:

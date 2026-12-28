@@ -24,7 +24,6 @@ SCOPING_AGENT_SPEC = AgentSpec(
     allowed_tools=(),
     recommended_tier="Fast Router (low-latency JSON)",
     execution_mode="router",
-    default_temperature=0.0,
 )
 
 EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
@@ -43,7 +42,6 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
         allowed_tools=("list_job_sources", "search_job_offers", "research_company"),
         recommended_tier="Lightweight Tool Caller",
         execution_mode="react",
-        default_temperature=0.2,
     ),
     AgentSpec(
         role="agent_matching",
@@ -59,7 +57,6 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
         allowed_tools=("match_and_rank_jobs", "compare_cv_to_offer"),
         recommended_tier="Strong Reasoning (scoring & critique)",
         execution_mode="workflow",
-        default_temperature=0.1,
     ),
     AgentSpec(
         role="agent_profile",
@@ -80,7 +77,6 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
         ),
         recommended_tier="Local RGPD / Structured JSON",
         execution_mode="react",
-        default_temperature=0.1,
     ),
     AgentSpec(
         role="agent_cv",
@@ -99,7 +95,6 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
         ),
         recommended_tier="Strong Coaching & Structured Critique",
         execution_mode="react",
-        default_temperature=0.2,
     ),
     AgentSpec(
         role="agent_application",
@@ -112,7 +107,6 @@ EXECUTOR_AGENT_SPECS: tuple[AgentSpec, ...] = (
         allowed_tools=("draft_application",),
         recommended_tier="Strong Copywriting (outreach & letters)",
         execution_mode="workflow",
-        default_temperature=0.4,
     ),
 )
 

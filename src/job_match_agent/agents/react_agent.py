@@ -213,6 +213,7 @@ class ReActAgent:
         ]
         self.tool_names: tuple[str, ...] = tuple(tool.name for tool in self.tools)
         self._chat_model = chat_model
+        self._bound_model: Any | None = None
         self._system_prompt = self._build_system_prompt()
         self._graph = self._compile_graph()
 
@@ -279,8 +280,9 @@ class ReActAgent:
         """
         compact_messages = _compact_messages_for_model(messages)
         try:
-            bound_model = self._chat_model.bind_tools(self.tools)
-            return bound_model.invoke(compact_messages)
+            if self._bound_model is None:
+                self._bound_model = self._chat_model.bind_tools(self.tools)
+            return self._bound_model.invoke(compact_messages)
         except Exception as exc:
             msg = str(exc).lower()
             if not any(

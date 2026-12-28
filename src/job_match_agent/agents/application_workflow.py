@@ -8,13 +8,15 @@ from typing import TYPE_CHECKING, Any
 
 from job_match_agent.models import (
     AgentTask,
-    ApplicationDraftResult,
     CandidateProfile,
     ExecutorTrace,
     JobMatchResult,
     JobOffer,
 )
-from job_match_agent.services.application_drafter import ApplicationDrafter
+from job_match_agent.services.application_drafter import (
+    ApplicationDrafter,
+    format_draft_markdown,
+)
 from job_match_agent.services.job_boards import ProfileLoader
 from job_match_agent.services.llm_client import SupportsJsonCompletion
 from job_match_agent.services.offer_loader import SingleOfferLoader
@@ -25,28 +27,6 @@ if TYPE_CHECKING:
 _INDEX_RE = re.compile(r"(?:#|\boffer\s*#?|\bjob\s*#?)(\d+)\b", re.IGNORECASE)
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-
-
-def format_draft_markdown(result: ApplicationDraftResult) -> str:
-    """Format an ``ApplicationDraftResult`` as a readable Markdown document.
-
-    Args:
-        result: Completed application draft bundle.
-
-    Returns:
-        Markdown-formatted text containing all drafted sections.
-    """
-    points = "\n".join(f"- {point}" for point in result.key_talking_points) or "- None"
-    return (
-        f"# Application Draft — {result.job.title} @ {result.job.company}\n\n"
-        f"**Candidate:** {result.candidate_name}  \n"
-        f"**Tone:** {result.tone} | **Language:** {result.language}\n\n"
-        f"## Subject Line\n{result.subject_line}\n\n"
-        f"## Key Talking Points\n{points}\n\n"
-        f"## Cover Letter\n{result.cover_letter}\n\n"
-        f"## Recruiter Email\n{result.recruiter_email}\n\n"
-        f"## LinkedIn Message\n{result.linkedin_message}\n"
-    )
 
 
 def _resolve_offer_index(
@@ -138,23 +118,21 @@ class ApplicationWorkflow:
         title = params.get("offer_title")
         company = params.get("offer_company")
 
-        if params.get("offer_url"):
-            return self._offer_loader.load_from_url(
-                str(params["offer_url"]),
+        if (
+            params.get("offer_url")
+            or params.get("offer_file")
+            or params.get("offer_text")
+        ):
+            return self._offer_loader.load(
+                offer_url=str(params["offer_url"]) if params.get("offer_url") else None,
+                offer_file=(
+                    str(params["offer_file"]) if params.get("offer_file") else None
+                ),
+                offer_text=(
+                    str(params["offer_text"]) if params.get("offer_text") else None
+                ),
                 title=title,
                 company=company,
-            )
-        if params.get("offer_file"):
-            return self._offer_loader.load_from_file(
-                Path(str(params["offer_file"])),
-                title=title,
-                company=company,
-            )
-        if params.get("offer_text"):
-            return self._offer_loader.from_text(
-                str(params["offer_text"]),
-                title=title or "Provided Job Offer",
-                company=company or "Provided Company",
             )
 
         ranked: list[JobMatchResult] = list(state.get("ranked_matches") or [])

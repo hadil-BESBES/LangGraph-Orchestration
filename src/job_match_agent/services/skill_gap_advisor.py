@@ -6,8 +6,6 @@ import json
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from pydantic import ValidationError
-
 from job_match_agent.models import (
     CandidateProfile,
     CritiqueVerdict,
@@ -15,7 +13,11 @@ from job_match_agent.models import (
     SkillGapPayload,
     SkillGapReport,
 )
-from job_match_agent.services.llm_client import LLMClientError, SupportsJsonCompletion
+from job_match_agent.services.llm_client import (
+    LLMClientError,
+    SupportsJsonCompletion,
+    invoke_structured,
+)
 
 if TYPE_CHECKING:
     from job_match_agent.graph.critique_loop import CritiqueLoopRunner
@@ -103,37 +105,6 @@ class SkillGapCritic:
                 "placeholder checks."
             ),
         )
-
-
-def _generate_gap_payload(
-    llm_client: SupportsJsonCompletion,
-    system_prompt: str,
-    user_prompt: str,
-) -> SkillGapPayload:
-    """Invoke ``structured_invoke`` when available, falling back to JSON mode.
-
-    Args:
-        llm_client: Active LLM client implementing ``SupportsJsonCompletion``.
-        system_prompt: System instructions constraining role and JSON output.
-        user_prompt: Serialized candidate profile and target job postings.
-
-    Returns:
-        Validated ``SkillGapPayload`` instance.
-
-    Raises:
-        LLMClientError: If the model output violates ``SkillGapPayload``.
-    """
-    structured_fn = getattr(llm_client, "structured_invoke", None)
-    if callable(structured_fn):
-        return structured_fn(SkillGapPayload, system_prompt, user_prompt)
-
-    raw_json = llm_client.complete_json(system_prompt, user_prompt)
-    try:
-        return SkillGapPayload.model_validate_json(raw_json)
-    except ValidationError as exc:
-        raise LLMClientError(
-            f"LLM output did not match SkillGapPayload schema: {exc}"
-        ) from exc
 
 
 class SkillGapAdvisor:
@@ -227,8 +198,9 @@ class SkillGapAdvisor:
                 timeframe_weeks=timeframe_weeks,
             )
             user_prompt = append_revision_feedback(user_prompt, feedback, attempt)
-            payload = _generate_gap_payload(
+            payload = invoke_structured(
                 self._llm_client,
+                SkillGapPayload,
                 system_prompt,
                 user_prompt,
             )
