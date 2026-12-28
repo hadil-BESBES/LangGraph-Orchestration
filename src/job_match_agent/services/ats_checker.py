@@ -8,11 +8,8 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import ValidationError
 from pypdf import PdfReader
 
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
-from job_match_agent.matching.text import matches_any_synonym
 from job_match_agent.models import (
     ATSCheckItem,
     ATSCoachingPayload,
@@ -21,6 +18,12 @@ from job_match_agent.models import (
     CritiqueVerdict,
     JobOffer,
 )
+from job_match_agent.services.llm_client import (
+    LLMClientError,
+    SupportsJsonCompletion,
+    invoke_structured,
+)
+from job_match_agent.services.text_matching import matches_any_synonym
 
 if TYPE_CHECKING:
     from job_match_agent.graph.critique_loop import CritiqueLoopRunner
@@ -820,37 +823,6 @@ class ATSCoachingCritic:
         )
 
 
-def _generate_coaching_payload(
-    llm_client: SupportsJsonCompletion,
-    system_prompt: str,
-    user_prompt: str,
-) -> ATSCoachingPayload:
-    """Invoke ``structured_invoke`` when available, falling back to JSON mode.
-
-    Args:
-        llm_client: Active LLM client implementing ``SupportsJsonCompletion``.
-        system_prompt: System instructions constraining role and JSON output.
-        user_prompt: Serialized deterministic audit and optional job offer.
-
-    Returns:
-        Validated ``ATSCoachingPayload`` instance.
-
-    Raises:
-        LLMClientError: If the model output violates ``ATSCoachingPayload``.
-    """
-    structured_fn = getattr(llm_client, "structured_invoke", None)
-    if callable(structured_fn):
-        return structured_fn(ATSCoachingPayload, system_prompt, user_prompt)
-
-    raw_json = llm_client.complete_json(system_prompt, user_prompt)
-    try:
-        return ATSCoachingPayload.model_validate_json(raw_json)
-    except ValidationError as exc:
-        raise LLMClientError(
-            f"LLM output did not match ATSCoachingPayload schema: {exc}"
-        ) from exc
-
-
 class ATSCompatibilityChecker:
     """Audit CV ATS compatibility with optional LangGraph self-critique coaching."""
 
@@ -933,8 +905,9 @@ class ATSCompatibilityChecker:
             base_report, target_offer = context
             system_prompt, user_prompt = self.build_prompts(base_report, target_offer)
             user_prompt = append_revision_feedback(user_prompt, feedback, attempt)
-            return _generate_coaching_payload(
+            return invoke_structured(
                 self._llm_client,
+                ATSCoachingPayload,
                 system_prompt,
                 user_prompt,
             )

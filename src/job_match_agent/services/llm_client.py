@@ -11,7 +11,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ValidationError
 
-from job_match_agent.models import LLMSettings
+from job_match_agent.config.llm_config import LLMSettings
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
@@ -260,3 +260,38 @@ class LangChainOpenAIClient:
             raise LLMClientError(
                 f"LLM output did not match {schema.__name__} schema: {exc}"
             ) from exc
+
+
+def invoke_structured[TModel: BaseModel](
+    llm_client: SupportsJsonCompletion,
+    schema: type[TModel],
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    error_label: str = "",
+) -> TModel:
+    """Invoke ``structured_invoke`` when available, falling back to JSON mode.
+
+    Args:
+        llm_client: Active LLM client implementing ``SupportsJsonCompletion``.
+        schema: Target Pydantic v2 model class to validate against.
+        system_prompt: System prompt instructing JSON output.
+        user_prompt: User prompt containing the input payload.
+        error_label: Optional label used in validation error messages.
+
+    Returns:
+        Validated instance of ``schema``.
+
+    Raises:
+        LLMClientError: If the model output violates ``schema``.
+    """
+    structured_fn = getattr(llm_client, "structured_invoke", None)
+    if callable(structured_fn):
+        return structured_fn(schema, system_prompt, user_prompt)
+
+    raw_json = llm_client.complete_json(system_prompt, user_prompt)
+    try:
+        return schema.model_validate_json(raw_json)
+    except ValidationError as exc:
+        label = error_label or schema.__name__
+        raise LLMClientError(f"LLM output did not match {label} schema: {exc}") from exc

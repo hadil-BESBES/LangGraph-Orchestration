@@ -9,13 +9,16 @@ from collections.abc import Sequence
 from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
-from pydantic import ValidationError
 
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
 from job_match_agent.models import (
     CompanyResearchBrief,
     CompanySearchResult,
     CompanySummaryPayload,
+)
+from job_match_agent.services.llm_client import (
+    LLMClientError,
+    SupportsJsonCompletion,
+    invoke_structured,
 )
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -409,17 +412,12 @@ class CompanyResearcher:
             focus,
             sources,
         )
-        structured_fn = getattr(self._llm_client, "structured_invoke", None)
-        if callable(structured_fn):
-            return structured_fn(CompanySummaryPayload, system_prompt, user_prompt)
-
-        raw_json = self._llm_client.complete_json(system_prompt, user_prompt)
-        try:
-            return CompanySummaryPayload.model_validate_json(raw_json)
-        except ValidationError as exc:
-            raise LLMClientError(
-                f"LLM output did not match CompanySummaryPayload schema: {exc}"
-            ) from exc
+        return invoke_structured(
+            self._llm_client,
+            CompanySummaryPayload,
+            system_prompt,
+            user_prompt,
+        )
 
     def research(
         self,

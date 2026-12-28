@@ -10,7 +10,7 @@ import pytest
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.offer_loader import SingleOfferLoader
+from job_match_agent.services.offer_loader import SingleOfferLoader
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

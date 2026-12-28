@@ -7,7 +7,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from job_match_agent.job_source import (
+from job_match_agent.models import CandidateProfile
+from job_match_agent.services.job_boards import (
     ArbeitnowJobSource,
     HimalayasJobSource,
     JobicyJobSource,
@@ -17,7 +18,6 @@ from job_match_agent.job_source import (
     RemoteOKJobSource,
     RemotiveJobSource,
 )
-from job_match_agent.models import CandidateProfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -317,8 +317,8 @@ def test_multi_source_aggregator_deduplicates_ranks_and_handles_errors() -> None
 
 def test_profile_relevance_score_uses_target_roles() -> None:
     """Stage-1 recall scoring should reward matches against profile.target_roles."""
-    from job_match_agent.matching.text import profile_relevance_score
     from job_match_agent.models import JobOffer
+    from job_match_agent.services.text_matching import profile_relevance_score
 
     profile = CandidateProfile(
         name="John Doe",
@@ -346,8 +346,8 @@ def test_profile_relevance_score_uses_target_roles() -> None:
 
 def test_stage1_word_boundaries_and_synonyms() -> None:
     """Short skills must not substring-match; synonyms must match cleanly."""
-    from job_match_agent.matching.text import profile_relevance_score
     from job_match_agent.models import JobOffer
+    from job_match_agent.services.text_matching import profile_relevance_score
 
     profile = CandidateProfile(
         name="John Doe",
@@ -382,8 +382,8 @@ def test_stage1_word_boundaries_and_synonyms() -> None:
 
 def test_stage1_seniority_location_and_excluded_terms_penalties() -> None:
     """Junior Paris CDI should outrank Staff US-only and penalize dealbreakers."""
-    from job_match_agent.matching.text import profile_relevance_score
     from job_match_agent.models import JobOffer
+    from job_match_agent.services.text_matching import profile_relevance_score
 
     profile = CandidateProfile(
         name="Camille",
@@ -439,8 +439,8 @@ def test_multi_source_aggregator_fetches_concurrently_and_deterministically() ->
     """Multiple sources should run concurrently and preserve deterministic counts."""
     import threading
 
-    from job_match_agent.job_source import BaseJobSource
     from job_match_agent.models import JobOffer
+    from job_match_agent.services.job_boards import BaseJobSource
 
     barrier = threading.Barrier(2, timeout=2.0)
     entered_lock = threading.Lock()
@@ -496,7 +496,7 @@ def test_multi_source_aggregator_fetches_concurrently_and_deterministically() ->
 
 def test_france_travail_job_source_oauth_caching_206_204_and_missing_creds() -> None:
     """FranceTravailJobSource should cache OAuth2 tokens and normalize FR payloads."""
-    from job_match_agent.job_source import FranceTravailJobSource
+    from job_match_agent.services.job_boards import FranceTravailJobSource
 
     unconfigured = FranceTravailJobSource(client_id="", client_secret="")
     assert not unconfigured.is_configured()
@@ -612,7 +612,7 @@ def test_france_travail_job_source_oauth_caching_206_204_and_missing_creds() -> 
 
 def test_adzuna_job_source_normalizes_fr_payload_and_checks_creds() -> None:
     """AdzunaJobSource should normalize FR/EU results and require app credentials."""
-    from job_match_agent.job_source import AdzunaJobSource
+    from job_match_agent.services.job_boards import AdzunaJobSource
 
     unconfigured = AdzunaJobSource(app_id="", app_key="", country="fr")
     assert not unconfigured.is_configured()
@@ -699,7 +699,7 @@ def test_aggregator_auto_enables_configured_fr_eu_sources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """from_names(['all']) should include auth sources only when keys are set."""
-    import job_match_agent.job_source as js_module
+    import job_match_agent.services.job_boards as js_module
 
     monkeypatch.setattr(js_module, "load_dotenv", lambda **kwargs: False)
     for var in (

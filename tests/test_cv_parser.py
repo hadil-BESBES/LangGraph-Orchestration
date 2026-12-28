@@ -10,9 +10,9 @@ from pypdf import PdfWriter
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.cv_parser import CVProfileParser, PdfTextExtractor
-from job_match_agent.llm_client import LLMClientError
 from job_match_agent.models import CandidateProfile
+from job_match_agent.services.cv_parser import CVProfileParser, PdfTextExtractor
+from job_match_agent.services.llm_client import LLMClientError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -239,7 +239,7 @@ def test_cv_profile_parser_french_normalization_date_fallback_and_highlights(
     """French CVs should normalize contracts/modes, estimate exp, and format cards."""
     from datetime import date
 
-    from job_match_agent.cv_parser import (
+    from job_match_agent.services.cv_parser import (
         _estimate_years_from_dates,
         format_profile_highlights,
     )
@@ -305,7 +305,7 @@ def test_estimate_years_from_dates_ignores_education_only_and_supports_depuis() 
     """Date fallback must return 0 without Experience and handle 'Depuis YYYY'."""
     from datetime import date
 
-    from job_match_agent.cv_parser import _estimate_years_from_dates
+    from job_match_agent.services.cv_parser import _estimate_years_from_dates
 
     education_only = "Jean Dupont Formation 2018 - 2023 Master Informatique"
     assert _estimate_years_from_dates(education_only, today=date(2026, 1, 1)) == 0
@@ -321,13 +321,13 @@ def test_multiline_experience_section_and_en_fr_text_months(tmp_path: Path) -> N
     """Line-based slicing must ignore body keywords and parse EN/FR text months."""
     from datetime import date
 
-    from job_match_agent.cv_parser import (
+    from job_match_agent.models import ExperienceEntry
+    from job_match_agent.services.cv_parser import (
         _estimate_years_from_dates,
         _estimate_years_from_entries,
         _extract_experience_segment,
         format_profile_highlights,
     )
-    from job_match_agent.models import ExperienceEntry
 
     multiline_cv = (
         "Camille Laurent\n"

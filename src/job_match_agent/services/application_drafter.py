@@ -4,12 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
-
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
-from job_match_agent.matching.text import matches_any_synonym
 from job_match_agent.models import (
     ApplicationDraftPayload,
     ApplicationDraftResult,
@@ -17,6 +13,12 @@ from job_match_agent.models import (
     CritiqueVerdict,
     JobOffer,
 )
+from job_match_agent.services.llm_client import (
+    LLMClientError,
+    SupportsJsonCompletion,
+    invoke_structured,
+)
+from job_match_agent.services.text_matching import matches_any_synonym
 
 if TYPE_CHECKING:
     from job_match_agent.graph.critique_loop import CritiqueLoopRunner
@@ -127,35 +129,26 @@ class DraftCritic:
         )
 
 
-def _generate_payload_with_client(
-    llm_client: SupportsJsonCompletion,
-    system_prompt: str,
-    user_prompt: str,
-) -> ApplicationDraftPayload:
-    """Invoke ``structured_invoke`` when available, falling back to JSON mode.
+def format_draft_markdown(result: ApplicationDraftResult) -> str:
+    """Format an ``ApplicationDraftResult`` as a readable Markdown document.
 
     Args:
-        llm_client: Active LLM client implementing ``SupportsJsonCompletion``.
-        system_prompt: System instructions constraining role and JSON output.
-        user_prompt: Serialized candidate, job, tone, and language payload.
+        result: Completed application draft bundle.
 
     Returns:
-        Validated ``ApplicationDraftPayload`` instance.
-
-    Raises:
-        LLMClientError: If the model output violates ``ApplicationDraftPayload``.
+        Markdown-formatted text containing all drafted sections.
     """
-    structured_fn = getattr(llm_client, "structured_invoke", None)
-    if callable(structured_fn):
-        return structured_fn(ApplicationDraftPayload, system_prompt, user_prompt)
-
-    raw_json = llm_client.complete_json(system_prompt, user_prompt)
-    try:
-        return ApplicationDraftPayload.model_validate_json(raw_json)
-    except ValidationError as exc:
-        raise LLMClientError(
-            f"LLM output did not match ApplicationDraftPayload schema: {exc}"
-        ) from exc
+    points = "\n".join(f"- {point}" for point in result.key_talking_points) or "- None"
+    return (
+        f"# Application Draft — {result.job.title} @ {result.job.company}\n\n"
+        f"**Candidate:** {result.candidate_name}  \n"
+        f"**Tone:** {result.tone} | **Language:** {result.language}\n\n"
+        f"## Subject Line\n{result.subject_line}\n\n"
+        f"## Key Talking Points\n{points}\n\n"
+        f"## Cover Letter\n{result.cover_letter}\n\n"
+        f"## Recruiter Email\n{result.recruiter_email}\n\n"
+        f"## LinkedIn Message\n{result.linkedin_message}\n"
+    )
 
 
 class ApplicationDrafter:
@@ -248,8 +241,9 @@ class ApplicationDrafter:
                 language=language,
             )
             user_prompt = append_revision_feedback(user_prompt, feedback, attempt)
-            payload = _generate_payload_with_client(
+            payload = invoke_structured(
                 self._llm_client,
+                ApplicationDraftPayload,
                 system_prompt,
                 user_prompt,
             )
@@ -315,6 +309,15 @@ class ApplicationDrafter:
         if outcome.result is None:
             raise LLMClientError("Application drafting produced no valid result.")
         return outcome.result
+
+    @property
+    def compiled_graph(self) -> Any:
+        """Expose the compiled LangGraph draft-and-critique subgraph.
+
+        Returns:
+            Compiled LangGraph ``StateGraph`` executing the draft retry loop.
+        """
+        return self._runner._graph
 
     def render_mermaid(self) -> str:
         """Render the application drafting self-critique subgraph as Mermaid.

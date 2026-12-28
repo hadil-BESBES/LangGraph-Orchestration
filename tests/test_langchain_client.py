@@ -8,8 +8,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from job_match_agent.llm_client import LangChainOpenAIClient, LLMClientError
-from job_match_agent.models import LLMJobEvaluation, LLMSettings
+from job_match_agent.config import LLMSettings
+from job_match_agent.models import LLMJobEvaluation
+from job_match_agent.services.llm_client import LangChainOpenAIClient, LLMClientError
 
 
 def test_langchain_client_structured_invoke_happy_path() -> None:

@@ -10,8 +10,8 @@ from pathlib import Path
 from pydantic import ValidationError
 from pypdf import PdfReader
 
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
 from job_match_agent.models import CandidateProfile, ExperienceEntry
+from job_match_agent.services.llm_client import LLMClientError, SupportsJsonCompletion
 
 _HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
 _CONTRACT_CONTEXT_RE = re.compile(
@@ -760,7 +760,8 @@ class CVProfileParser:
         cv_text = self._text_extractor.extract_text(pdf_path)
         return self.parse_text(cv_text)
 
-    def save_profile_json(self, profile: CandidateProfile, output_path: Path) -> Path:
+    @staticmethod
+    def save_profile_json(profile: CandidateProfile, output_path: Path) -> Path:
         """Persist a validated CandidateProfile as formatted JSON.
 
         Args:

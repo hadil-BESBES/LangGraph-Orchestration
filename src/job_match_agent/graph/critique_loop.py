@@ -8,8 +8,8 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from job_match_agent.llm_client import LLMClientError
 from job_match_agent.models import CritiqueVerdict
+from job_match_agent.services.llm_client import LLMClientError
 
 
 def append_revision_feedback(

@@ -14,8 +14,11 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 
-from job_match_agent.matching.text import contains_term, profile_relevance_score
 from job_match_agent.models import CandidateProfile, JobOffer
+from job_match_agent.services.text_matching import (
+    contains_term,
+    profile_relevance_score,
+)
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")

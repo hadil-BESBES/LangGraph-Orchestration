@@ -10,12 +10,13 @@ import pytest
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.company_researcher import (
+from job_match_agent.config import LLMSettings
+from job_match_agent.graph import build_agent_tools
+from job_match_agent.models import CompanySearchResult
+from job_match_agent.services.company_researcher import (
     CompanyResearcher,
     DuckDuckGoCompanySearcher,
 )
-from job_match_agent.graph import build_agent_tools
-from job_match_agent.models import CompanySearchResult, LLMSettings
 
 _SAMPLE_DDG_HTML = """
 <html>

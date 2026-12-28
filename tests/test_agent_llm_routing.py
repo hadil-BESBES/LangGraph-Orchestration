@@ -12,16 +12,16 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.company_researcher import DuckDuckGoCompanySearcher
-from job_match_agent.cv_parser import PdfTextExtractor
-from job_match_agent.graph import MultiAgentOrchestrator, build_agent_tools
-from job_match_agent.llm_client import LangChainOpenAIClient
-from job_match_agent.mcp_server import create_mcp_server
-from job_match_agent.models import (
+from job_match_agent.config import (
     AGENT_LLM_ENV_PREFIXES,
     AgentLLMSettings,
-    CompanySearchResult,
 )
+from job_match_agent.graph import MainOrchestrator, build_agent_tools
+from job_match_agent.mcp_server import create_mcp_server
+from job_match_agent.models import CompanySearchResult
+from job_match_agent.services.company_researcher import DuckDuckGoCompanySearcher
+from job_match_agent.services.cv_parser import PdfTextExtractor
+from job_match_agent.services.llm_client import LangChainOpenAIClient
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -187,9 +187,9 @@ def test_agent_llm_settings_from_env_inheritance_and_validation() -> None:
 def test_multi_agent_orchestrator_wires_heterogeneous_models_and_keys(
     tmp_path: Path,
 ) -> None:
-    """MultiAgentOrchestrator should instantiate per-role clients and ChatOpenAIs."""
+    """MainOrchestrator should instantiate per-role clients and ChatOpenAIs."""
     agent_settings = AgentLLMSettings.from_env(_sample_heterogeneous_env())
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         agent_llm_settings=agent_settings,
         profile_cache_dir=tmp_path,
     )
@@ -199,11 +199,18 @@ def test_multi_agent_orchestrator_wires_heterogeneous_models_and_keys(
     assert scoping_client.settings.model == "llama-3.1-8b-instant"
     assert scoping_client.settings.api_key == "groq-token-1111"
 
-    matching_chat = orchestrator.chat_models_by_role["agent_matching"]
-    assert isinstance(matching_chat, ChatOpenAI)
-    assert matching_chat.model_name == "gpt-4o-mini"
-    assert matching_chat.openai_api_base == "https://api.openai.com/v1"
-    assert matching_chat.openai_api_key.get_secret_value() == "match-token-2222"
+    # Workflow roles use llm_clients_by_role directly — no unused ChatOpenAI wrappers.
+    assert set(orchestrator.chat_models_by_role.keys()) == {
+        "agent_profile",
+        "agent_discovery",
+        "agent_cv",
+    }
+
+    matching_client = orchestrator.llm_clients_by_role["agent_matching"]
+    assert isinstance(matching_client, LangChainOpenAIClient)
+    assert matching_client.settings.model == "gpt-4o-mini"
+    assert matching_client.settings.base_url == "https://api.openai.com/v1"
+    assert matching_client.settings.api_key == "match-token-2222"
 
     profile_chat = orchestrator.chat_models_by_role["agent_profile"]
     assert isinstance(profile_chat, ChatOpenAI)
@@ -215,10 +222,10 @@ def test_multi_agent_orchestrator_wires_heterogeneous_models_and_keys(
     assert cv_chat.model_name == "gemma4:e4b"
     assert cv_chat.openai_api_base == "http://localhost:11434/v1"
 
-    app_chat = orchestrator.chat_models_by_role["agent_application"]
-    assert isinstance(app_chat, ChatOpenAI)
-    assert app_chat.model_name == "mistral-large-latest"
-    assert app_chat.temperature == 0.4
+    app_client = orchestrator.llm_clients_by_role["agent_application"]
+    assert isinstance(app_client, LangChainOpenAIClient)
+    assert app_client.settings.model == "mistral-large-latest"
+    assert app_client.settings.temperature == 0.4
 
 
 def test_build_agent_tools_routes_to_per_role_clients_and_masks_keys(
@@ -388,7 +395,7 @@ def test_cli_cv_parsing_always_routes_through_agent_profile(
     tmp_path: Path,
 ) -> None:
     """All CLI subcommands parsing --cv PDFs must use PROFILE_AGENT_LLM settings."""
-    from job_match_agent.cv_parser import CVProfileParser
+    from job_match_agent.services.cv_parser import CVProfileParser
 
     env = {
         "LLM_BASE_URL": "http://localhost:11434/v1",

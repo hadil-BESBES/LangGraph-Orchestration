@@ -50,9 +50,10 @@ Follow these conventions when building or extending workflows in
   from LLM-backed and hybrid tools (`import_cv_profile`, `match_and_rank_jobs`,
   `compare_cv_to_offer`, `draft_application`, `analyze_skill_gaps`,
   `research_company`, `check_cv_ats`).
-- Expose multi-turn interactive conversation via `MultiAgentOrchestrator` (and
-  allowlisted `ScopedExecutorAgent`s) in
-  `src/job_match_agent/graph/multi_agent.py` using `StateGraph`, `ToolNode`,
+- Expose multi-turn interactive conversation via `MainOrchestrator` (wiring
+  `RouterAgent`, 3 allowlisted `ReActAgent` subgraphs, and direct
+  `MatchingWorkflow` / `ApplicationWorkflow` subgraphs) in
+  `src/job_match_agent/graph/main_graph.py` using `StateGraph`, `ToolNode`,
   `tools_condition`, `InMemorySaver`, and an Ollama-safe fallback when
   `bind_tools` is unsupported.
 

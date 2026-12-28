@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 
-from job_match_agent.llm_client import SupportsJsonCompletion
 from job_match_agent.models import CandidateProfile, JobOffer
+from job_match_agent.services.llm_client import SupportsJsonCompletion
 
 
-class JobMatchAgent:
-    """Object-oriented agent that evaluates and ranks jobs for a candidate."""
+class OfferScorer:
+    """Object-oriented scorer that builds rubric prompts for evaluating jobs."""
 
     def __init__(self, llm_client: SupportsJsonCompletion) -> None:
         """Initialize the agent with an injected OpenAI-compatible LLM client.

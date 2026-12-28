@@ -1,4 +1,4 @@
-"""Unit tests for JobMatchAgent ranking and JobAgentCLI commands."""
+"""Unit tests for OfferScorer ranking and JobAgentCLI commands."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import pytest
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.job_source import MultiSourceJobAggregator
-from job_match_agent.matcher import JobMatchAgent
 from job_match_agent.models import CandidateProfile, JobOffer
+from job_match_agent.services.job_boards import MultiSourceJobAggregator
+from job_match_agent.services.offer_scorer import OfferScorer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -189,7 +189,7 @@ def test_job_match_agent_prompt_includes_weighted_rubric_and_grounding() -> None
         company="Acme",
         description="Build Python agents.",
     )
-    system_prompt, _ = JobMatchAgent(llm_client=FakeLLMClient({})).build_prompts(
+    system_prompt, _ = OfferScorer(llm_client=FakeLLMClient({})).build_prompts(
         profile, job
     )
     for token in (

@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from job_match_agent.llm_client import LLMClientError, extract_json_object
+from job_match_agent.services.llm_client import LLMClientError, extract_json_object
 
 
 def test_extract_json_object_plain_and_markdown_fenced() -> None:
