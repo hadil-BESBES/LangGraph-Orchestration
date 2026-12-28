@@ -17,12 +17,8 @@ from job_match_agent.config import (
 )
 from job_match_agent.graph import (
     ChatBlackboardState,
-    JobMatchOrchestrator,
     MainOrchestrator,
     MatchingState,
-    MultiAgentOrchestrator,
-    ScopedExecutorAgent,
-    ScopingRouter,
     WorkerScoreState,
     build_agent_tools,
 )
@@ -71,7 +67,6 @@ from job_match_agent.services import (
     FranceTravailJobSource,
     HimalayasJobSource,
     JobicyJobSource,
-    JobMatchAgent,
     JsonJobSource,
     LangChainOpenAIClient,
     MultiSourceJobAggregator,
@@ -127,9 +122,6 @@ __all__ = [
     "ExperienceLevel",
     "FranceTravailJobSource",
     "HimalayasJobSource",
-    "JobAgent",
-    "JobMatchAgent",
-    "JobMatchOrchestrator",
     "JobMatchResult",
     "JobOffer",
     "JobicyJobSource",
@@ -139,7 +131,6 @@ __all__ = [
     "MainOrchestrator",
     "MatchingState",
     "MatchingWorkflow",
-    "MultiAgentOrchestrator",
     "MultiAgentTurnResult",
     "MultiSourceJobAggregator",
     "OfferScorer",
@@ -150,9 +141,7 @@ __all__ = [
     "RemotiveJobSource",
     "RoadmapMilestone",
     "RouterAgent",
-    "ScopedExecutorAgent",
     "ScopingDecision",
-    "ScopingRouter",
     "SingleOfferLoader",
     "SkillGapAdvisor",
     "SkillGapCritic",
@@ -166,5 +155,4 @@ __all__ = [
     "format_profile_highlights",
 ]
 
-JobAgent = OfferScorer
 __version__ = "0.1.0"

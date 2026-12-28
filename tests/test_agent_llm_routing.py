@@ -12,13 +12,13 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.graph import MultiAgentOrchestrator, build_agent_tools
-from job_match_agent.mcp_server import create_mcp_server
-from job_match_agent.models import (
+from job_match_agent.config import (
     AGENT_LLM_ENV_PREFIXES,
     AgentLLMSettings,
-    CompanySearchResult,
 )
+from job_match_agent.graph import MainOrchestrator, build_agent_tools
+from job_match_agent.mcp_server import create_mcp_server
+from job_match_agent.models import CompanySearchResult
 from job_match_agent.services.company_researcher import DuckDuckGoCompanySearcher
 from job_match_agent.services.cv_parser import PdfTextExtractor
 from job_match_agent.services.llm_client import LangChainOpenAIClient
@@ -187,9 +187,9 @@ def test_agent_llm_settings_from_env_inheritance_and_validation() -> None:
 def test_multi_agent_orchestrator_wires_heterogeneous_models_and_keys(
     tmp_path: Path,
 ) -> None:
-    """MultiAgentOrchestrator should instantiate per-role clients and ChatOpenAIs."""
+    """MainOrchestrator should instantiate per-role clients and ChatOpenAIs."""
     agent_settings = AgentLLMSettings.from_env(_sample_heterogeneous_env())
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         agent_llm_settings=agent_settings,
         profile_cache_dir=tmp_path,
     )

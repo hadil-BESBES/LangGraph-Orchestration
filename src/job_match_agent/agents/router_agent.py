@@ -11,7 +11,7 @@ from langchain_core.messages import BaseMessage
 from pydantic import ValidationError
 
 from job_match_agent.config.agent_registry import (
-    AGENT_SPECS_BY_ROLE,
+    AGENT_REGISTRY,
     EXECUTOR_AGENT_SPECS,
 )
 from job_match_agent.models import AgentTask, ExecutorTrace, ScopingDecision
@@ -344,7 +344,7 @@ class RouterAgent:
             return traces[0].reply or "(no response)"
 
         fallback_sections = [
-            f"### {AGENT_SPECS_BY_ROLE[trace.agent].display_name}\n"
+            f"### {AGENT_REGISTRY[trace.agent].display_name}\n"
             f"{trace.reply or '(no response)'}"
             for trace in traces
         ]
@@ -374,6 +374,3 @@ class RouterAgent:
             return reply or fallback_text
         except Exception:
             return fallback_text
-
-
-ScopingRouter = RouterAgent

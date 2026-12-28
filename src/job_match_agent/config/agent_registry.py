@@ -121,11 +121,9 @@ ALL_AGENT_SPECS: tuple[AgentSpec, ...] = (
     *EXECUTOR_AGENT_SPECS,
 )
 
-AGENT_SPECS_BY_ROLE: dict[AgentRole, AgentSpec] = {
+AGENT_REGISTRY: dict[AgentRole, AgentSpec] = {
     spec.role: spec for spec in ALL_AGENT_SPECS
 }
-
-AGENT_REGISTRY: dict[AgentRole, AgentSpec] = AGENT_SPECS_BY_ROLE
 
 GREETING_SECTION_TITLES: dict[ExecutorAgentRole, str] = {
     "agent_discovery": "Job Discovery",

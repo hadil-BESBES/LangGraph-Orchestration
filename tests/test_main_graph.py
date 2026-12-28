@@ -23,24 +23,19 @@ from job_match_agent.agents import (
     redact_profile_for_discovery,
 )
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.config import AGENT_REGISTRY
+from job_match_agent.config import AGENT_REGISTRY, LLMSettings
 from job_match_agent.graph import (
-    AGENT_SPECS_BY_ROLE,
     ALL_AGENT_SPECS,
     EXECUTOR_AGENT_SPECS,
     SCOPING_AGENT_SPEC,
     TOOL_CATALOG,
     MainOrchestrator,
-    MultiAgentOrchestrator,
-    ScopedExecutorAgent,
-    ScopingRouter,
     build_agent_tools,
 )
 from job_match_agent.models import (
     AgentTask,
     CandidateProfile,
     ExecutorTrace,
-    LLMSettings,
     ScopingDecision,
 )
 
@@ -48,7 +43,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class _ScriptedScopingLLM:
-    """Fake JSON LLM returning pre-scripted responses for ScopingRouter."""
+    """Fake JSON LLM returning pre-scripted responses for RouterAgent."""
 
     def __init__(self, responses: list[str]) -> None:
         self._responses = list(responses)
@@ -106,7 +101,7 @@ def test_agent_specs_cover_all_eleven_tools_with_zero_overlap() -> None:
 
     seen_tools: list[str] = []
     for role, expected_tools in expected_split.items():
-        spec = AGENT_SPECS_BY_ROLE[role]  # type: ignore[index]
+        spec = AGENT_REGISTRY[role]  # type: ignore[index]
         assert spec.allowed_tools == expected_tools
         seen_tools.extend(spec.allowed_tools)
 
@@ -126,7 +121,7 @@ def test_agent_specs_cover_all_eleven_tools_with_zero_overlap() -> None:
 def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping(
     tmp_path: Path,
 ) -> None:
-    """ScopedExecutorAgent should bind only allowed tools and reject misconfig."""
+    """ReActAgent should bind only allowed tools and reject misconfig."""
     all_tools = build_agent_tools(
         llm_client=_FakeToolBackendLLM(),
         settings=LLMSettings(),
@@ -134,15 +129,15 @@ def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping(
     fake_chat_model = MagicMock()
 
     with pytest.raises(ValueError, match="toolless router"):
-        ScopedExecutorAgent(
+        ReActAgent(
             spec=SCOPING_AGENT_SPEC,
             all_tools=all_tools,
             chat_model=fake_chat_model,
         )
 
     with pytest.raises(ValueError, match="missing required tools"):
-        ScopedExecutorAgent(
-            spec=AGENT_SPECS_BY_ROLE["agent_application"],
+        ReActAgent(
+            spec=AGENT_REGISTRY["agent_application"],
             all_tools=[t for t in all_tools if t.name != "draft_application"],
             chat_model=fake_chat_model,
         )
@@ -166,7 +161,7 @@ def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping(
     assert isinstance(orchestrator.workflows["agent_application"], ApplicationWorkflow)
     for role, executor in orchestrator.executors.items():
         assert isinstance(executor, ReActAgent)
-        assert executor.tool_names == AGENT_SPECS_BY_ROLE[role].allowed_tools
+        assert executor.tool_names == AGENT_REGISTRY[role].allowed_tools
 
 
 def test_scoping_decision_validation_edges() -> None:
@@ -189,8 +184,8 @@ def test_scoping_decision_validation_edges() -> None:
         )
 
 
-def test_scoping_router_retries_and_falls_back_to_clarify() -> None:
-    """ScopingRouter should retry malformed JSON and fall back cleanly."""
+def test_router_agent_retries_and_falls_back_to_clarify() -> None:
+    """RouterAgent should retry malformed JSON and fall back cleanly."""
     llm = _ScriptedScopingLLM(
         [
             "not valid json",
@@ -204,13 +199,13 @@ def test_scoping_router_retries_and_falls_back_to_clarify() -> None:
             ),
         ]
     )
-    router = ScopingRouter(llm_client=llm, max_retries=2)
+    router = RouterAgent(llm_client=llm, max_retries=2)
     decision = router.route("Audit my CV")
     assert decision.action == "clarify"
     assert "CV PDF path" in decision.reply
     assert len(llm.prompts) == 2
 
-    broken_router = ScopingRouter(
+    broken_router = RouterAgent(
         llm_client=_ScriptedScopingLLM(["still broken", "{bad}"]),
         max_retries=2,
     )
@@ -244,11 +239,11 @@ def test_multi_agent_direct_reply_and_clarify_skip_executors(
         ]
     )
     fake_chat_model = MagicMock()
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
@@ -357,11 +352,11 @@ def test_multi_agent_single_executor_discovery_and_cv_routing(
     fake_chat_model = MagicMock()
     fake_chat_model.bind_tools.side_effect = _fake_bind_tools
 
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
@@ -485,11 +480,11 @@ def test_multi_agent_sequential_multi_step_and_memory(tmp_path: Path) -> None:
     fake_chat_model = MagicMock()
     fake_chat_model.bind_tools.side_effect = _fake_bind_tools
 
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
@@ -569,7 +564,7 @@ def test_mermaid_topology_and_cli_agents_graph_chat(
     assert "Route: direct_reply | Agents: scoping_agent | Tools: none" in chat_out
     assert "Hello from the scoping agent!" in chat_out
 
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_FakeCLIScopingLLM(),
         chat_model=fake_chat_model,
@@ -745,11 +740,11 @@ def test_multi_agent_cv_onboarding_edit_confirm_and_view_profile(
     fake_chat_model = MagicMock()
     fake_chat_model.bind_tools.side_effect = _fake_bind_tools
 
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_CVToolBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
@@ -957,11 +952,11 @@ def test_multi_agent_chains_fetched_offers_to_matching_and_hides_cv_path(
     fake_chat_model = MagicMock()
     fake_chat_model.bind_tools.side_effect = _fake_bind_tools
 
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_ChainBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
@@ -1024,7 +1019,7 @@ def test_executor_receives_multiline_offer_and_recovers_from_tool_value_error(
         settings=LLMSettings(),
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=RouterAgent(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
@@ -1049,7 +1044,7 @@ def test_cli_chat_survives_blank_lines_and_turn_errors(
     call_count = 0
 
     def _flaky_chat(
-        self: MultiAgentOrchestrator, message: str, thread_id: str = "default"
+        self: MainOrchestrator, message: str, thread_id: str = "default"
     ) -> Any:
         nonlocal call_count
         del self, thread_id
@@ -1066,7 +1061,7 @@ def test_cli_chat_survives_blank_lines_and_turn_errors(
             thread_id="resilient-1",
         )
 
-    monkeypatch.setattr(MultiAgentOrchestrator, "chat", _flaky_chat)
+    monkeypatch.setattr(MainOrchestrator, "chat", _flaky_chat)
     inputs = iter(["", "bad offer", "hello again", "exit"])
     monkeypatch.setattr(cli, "_read_chat_input", lambda: next(inputs))
 
@@ -1210,7 +1205,7 @@ def test_multi_agent_draft_application_renders_full_bundle_and_auto_saves(
         settings=LLMSettings(),
         llm_client=_DraftBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=RouterAgent(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
@@ -1376,11 +1371,11 @@ def test_multi_agent_implicit_confirmation_on_direct_action(
     fake_chat_model = MagicMock()
     fake_chat_model.bind_tools.side_effect = _fake_bind_tools
 
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_ImportBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
@@ -1479,11 +1474,11 @@ def test_import_cv_profile_ignores_placeholder_output_paths(
     fake_chat_model.bind_tools.side_effect = _fake_bind_tools
 
     cache_dir = tmp_path / "cache"
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_ImportBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=cache_dir,
     )
 
@@ -1670,7 +1665,7 @@ def test_hybrid_same_turn_blackboard_chaining_zero_react_for_workflows(
         settings=LLMSettings(),
         llm_client=_FullChainLLM(),
         chat_model=fake_chat_model,
-        scoping_router=RouterAgent(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
@@ -1935,7 +1930,7 @@ def test_step_count_and_empty_discovery_recovery_guard(tmp_path: Path) -> None:
         settings=LLMSettings(),
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=RouterAgent(llm_client=scoping_llm),
+        router_agent=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
     # Seed active_profile_path implicitly via task param? No, test direct route:

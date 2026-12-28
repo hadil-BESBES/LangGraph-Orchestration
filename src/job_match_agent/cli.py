@@ -1038,7 +1038,7 @@ class JobAgentCLI:
 
         Args:
             orchestrator: Compiled ``MatchingWorkflow`` instance.
-            initial_state: Initial ``OrchestrationState`` mapping.
+            initial_state: Initial ``MatchingState`` mapping.
             thread_id: Checkpoint thread ID for stateful execution.
 
         Returns:

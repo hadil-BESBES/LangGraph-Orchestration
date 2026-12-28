@@ -942,8 +942,3 @@ class MatchingWorkflow:
         """
         graph = self._worker_graph if include_worker else self._graph
         return str(graph.get_graph().draw_mermaid())
-
-
-# Backwards-compatible aliases
-build_evaluation_worker_graph = build_offer_scoring_loop
-JobMatchOrchestrator = MatchingWorkflow

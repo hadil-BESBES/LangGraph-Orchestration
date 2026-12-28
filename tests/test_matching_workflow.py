@@ -9,7 +9,7 @@ import pytest
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.graph import EvaluationCritic, JobMatchOrchestrator
+from job_match_agent.graph import EvaluationCritic, MatchingWorkflow
 from job_match_agent.models import CandidateProfile, JobMatchResult, JobOffer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -92,7 +92,7 @@ def test_orchestrator_match_fanout_ranks_and_filters() -> None:
         }
     )
 
-    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    orchestrator = MatchingWorkflow(llm_client=llm)
     final_state = orchestrator.run(
         {
             "mode": "match",
@@ -129,7 +129,7 @@ def test_orchestrator_compare_mode_single_offer() -> None:
             ]
         }
     )
-    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    orchestrator = MatchingWorkflow(llm_client=llm)
     final_state = orchestrator.run(
         {
             "mode": "compare",
@@ -179,7 +179,7 @@ def test_self_critique_retries_on_inconsistent_evaluation() -> None:
             ]
         }
     )
-    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    orchestrator = MatchingWorkflow(llm_client=llm)
     final_state = orchestrator.run(
         {
             "mode": "compare",
@@ -217,7 +217,7 @@ def test_self_critique_retries_on_malformed_json_then_succeeds() -> None:
             ]
         }
     )
-    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    orchestrator = MatchingWorkflow(llm_client=llm)
     final_state = orchestrator.run(
         {
             "mode": "compare",
@@ -246,7 +246,7 @@ def test_self_critique_respects_max_retries_cap() -> None:
         }
     )
     llm = _SequencedFakeLLM({"CapCo": [bad_payload, bad_payload, bad_payload]})
-    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    orchestrator = MatchingWorkflow(llm_client=llm)
     final_state = orchestrator.run(
         {
             "mode": "compare",
@@ -281,7 +281,7 @@ def test_hitl_interrupt_and_resume_evaluates_selected_only() -> None:
             ]
         }
     )
-    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    orchestrator = MatchingWorkflow(llm_client=llm)
     interrupted = orchestrator.run(
         {
             "mode": "match",
@@ -306,7 +306,7 @@ def test_hitl_interrupt_and_resume_evaluates_selected_only() -> None:
 def test_empty_job_pool_routes_cleanly_to_rank_and_filter() -> None:
     """Empty candidate job lists should skip fan-out and return empty ranked_results."""
     llm = _SequencedFakeLLM({})
-    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    orchestrator = MatchingWorkflow(llm_client=llm)
     empty_jobs_path = REPO_ROOT / "tests" / "__nonexistent_empty_skip.json"
     assert not empty_jobs_path.exists()
 
@@ -326,7 +326,7 @@ def test_empty_job_pool_routes_cleanly_to_rank_and_filter() -> None:
 
 def test_render_mermaid_contains_graph_nodes() -> None:
     """render_mermaid should include top-level and worker subgraph node names."""
-    orchestrator = JobMatchOrchestrator(llm_client=_SequencedFakeLLM({}))
+    orchestrator = MatchingWorkflow(llm_client=_SequencedFakeLLM({}))
     main_diagram = orchestrator.render_mermaid()
     worker_diagram = orchestrator.render_mermaid(include_worker=True)
 
@@ -539,7 +539,7 @@ def test_worker_subgraph_retries_on_ungrounded_matching_skills() -> None:
             ]
         }
     )
-    orchestrator = JobMatchOrchestrator(llm_client=llm)
+    orchestrator = MatchingWorkflow(llm_client=llm)
     final_state = orchestrator.run(
         {
             "mode": "compare",

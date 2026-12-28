@@ -9,12 +9,12 @@ import pytest
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
+from job_match_agent.config import LLMSettings
 from job_match_agent.graph import build_agent_tools
 from job_match_agent.models import (
     ApplicationDraftResult,
     CandidateProfile,
     JobOffer,
-    LLMSettings,
 )
 from job_match_agent.services.application_drafter import ApplicationDrafter, DraftCritic
 

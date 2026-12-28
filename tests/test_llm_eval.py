@@ -15,14 +15,16 @@ import httpx
 import pytest
 
 from job_match_agent.agents.matching_workflow import (
-    JobMatchOrchestrator,
-    build_evaluation_worker_graph,
+    MatchingWorkflow,
+    build_offer_scoring_loop,
 )
-from job_match_agent.agents.router_agent import ScopingRouter
-from job_match_agent.models import (
+from job_match_agent.agents.router_agent import RouterAgent
+from job_match_agent.config import (
     AGENT_LLM_ENV_PREFIXES,
     AgentLLMSettings,
     AgentRole,
+)
+from job_match_agent.models import (
     CandidateProfile,
     JobOffer,
 )
@@ -206,7 +208,7 @@ def test_eval_matcher_ranking_calibration_across_tiers(
     live_clients: dict[AgentRole, LangChainOpenAIClient],
 ) -> None:
     """Sample jobs rank in strict tier order with calibrated score bands."""
-    orchestrator = JobMatchOrchestrator(llm_client=live_clients["agent_matching"])
+    orchestrator = MatchingWorkflow(llm_client=live_clients["agent_matching"])
     final_state = orchestrator.run(
         {
             "mode": "match",
@@ -285,7 +287,7 @@ def test_eval_matcher_grounding_seniority_and_dealbreaker_penalties(
         required_skills=["Python", "FastAPI", "Solidity"],
     )
 
-    worker = build_evaluation_worker_graph(llm_client=live_clients["agent_matching"])
+    worker = build_offer_scoring_loop(llm_client=live_clients["agent_matching"])
     state_a = worker.invoke(
         {
             "profile": profile,
@@ -521,11 +523,11 @@ def test_eval_application_drafter_grounding_and_french_localization(
         assert int(match.group(1)) <= 4
 
 
-def test_eval_scoping_router_intent_and_delegation_accuracy(
+def test_eval_router_agent_intent_and_delegation_accuracy(
     live_clients: dict[AgentRole, LangChainOpenAIClient],
 ) -> None:
-    """ScopingRouter classifies out-of-scope, onboarding, clarify, and delegation."""
-    router = ScopingRouter(llm_client=live_clients["scoping_agent"], max_retries=2)
+    """RouterAgent classifies out-of-scope, onboarding, clarify, and delegation."""
+    router = RouterAgent(llm_client=live_clients["scoping_agent"], max_retries=2)
     empty_context = (
         "- Active CV PDF: (none)\n"
         "- Active Profile JSON: (none)\n"

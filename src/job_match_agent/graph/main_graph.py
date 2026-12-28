@@ -124,7 +124,7 @@ class MainOrchestrator:
         llm_client: SupportsJsonCompletion | None = None,
         chat_model: BaseChatModel | None = None,
         tools: Sequence[BaseTool] | None = None,
-        scoping_router: RouterAgent | None = None,
+        router_agent: RouterAgent | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         agent_llm_settings: AgentLLMSettings | None = None,
         llm_clients_by_role: Mapping[AgentRole, SupportsJsonCompletion] | None = None,
@@ -140,7 +140,7 @@ class MainOrchestrator:
             llm_client: Optional shared ``SupportsJsonCompletion`` override.
             chat_model: Optional shared ``BaseChatModel`` override for testing.
             tools: Optional custom pool of ``BaseTool`` instances.
-            scoping_router: Optional pre-configured ``RouterAgent`` instance.
+            router_agent: Optional pre-configured ``RouterAgent`` instance.
             checkpointer: Optional LangGraph checkpointer (defaults to
                 ``InMemorySaver``).
             agent_llm_settings: Optional resolved per-agent LLM settings.
@@ -213,10 +213,9 @@ class MainOrchestrator:
                 )
 
         self._chat_model = self.chat_models_by_role["agent_discovery"]
-        self.router_agent = scoping_router or RouterAgent(
+        self.router_agent = router_agent or RouterAgent(
             llm_client=self.llm_clients_by_role["scoping_agent"]
         )
-        self.scoping_router = self.router_agent
 
         self.executors: dict[ExecutorAgentRole, ReActAgent] = {
             "agent_profile": build_profile_agent(
@@ -881,6 +880,3 @@ class MainOrchestrator:
                 + self.application_workflow.render_mermaid(),
             ]
         )
-
-
-MultiAgentOrchestrator = MainOrchestrator

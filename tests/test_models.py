@@ -5,13 +5,13 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from job_match_agent.config import LLMSettings
 from job_match_agent.models import (
     CandidateProfile,
     EducationEntry,
     ExperienceEntry,
     JobMatchResult,
     JobOffer,
-    LLMSettings,
 )
 
 

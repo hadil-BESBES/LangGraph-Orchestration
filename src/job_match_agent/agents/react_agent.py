@@ -379,6 +379,3 @@ class ReActAgent:
             tool_calls_made=tool_calls_made,
             tool_outputs=tool_outputs,
         )
-
-
-ScopedExecutorAgent = ReActAgent

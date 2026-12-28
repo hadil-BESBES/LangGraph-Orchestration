@@ -75,6 +75,3 @@ class OfferScorer:
             f"{json.dumps(user_payload, indent=2)}"
         )
         return system_prompt, user_prompt
-
-
-JobMatchAgent = OfferScorer

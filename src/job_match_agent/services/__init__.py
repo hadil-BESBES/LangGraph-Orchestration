@@ -41,7 +41,7 @@ from job_match_agent.services.llm_client import (
     extract_json_object,
 )
 from job_match_agent.services.offer_loader import SingleOfferLoader
-from job_match_agent.services.offer_scorer import JobMatchAgent, OfferScorer
+from job_match_agent.services.offer_scorer import OfferScorer
 from job_match_agent.services.skill_gap_advisor import (
     SkillGapAdvisor,
     SkillGapCritic,
@@ -62,7 +62,6 @@ __all__ = [
     "DuckDuckGoCompanySearcher",
     "FranceTravailJobSource",
     "HimalayasJobSource",
-    "JobMatchAgent",
     "JobicyJobSource",
     "JsonJobSource",
     "LLMClientError",

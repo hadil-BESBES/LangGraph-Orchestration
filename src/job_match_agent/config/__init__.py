@@ -2,7 +2,6 @@
 
 from job_match_agent.config.agent_registry import (
     AGENT_REGISTRY,
-    AGENT_SPECS_BY_ROLE,
     ALL_AGENT_SPECS,
     EXECUTOR_AGENT_SPECS,
     GREETING_SECTION_TITLES,
@@ -23,7 +22,6 @@ from job_match_agent.config.llm_config import (
 __all__ = [
     "AGENT_LLM_ENV_PREFIXES",
     "AGENT_REGISTRY",
-    "AGENT_SPECS_BY_ROLE",
     "ALL_AGENT_SPECS",
     "AgentLLMSettings",
     "AgentRole",

@@ -161,9 +161,3 @@ class ChatBlackboardState(TypedDict, total=False):
     active_profile_summary: str
     active_offers_path: str
     active_offers_count: int
-
-
-# Backwards-compatible aliases
-WorkerEvaluationState = WorkerScoreState
-OrchestrationState = MatchingState
-MultiAgentState = ChatBlackboardState
