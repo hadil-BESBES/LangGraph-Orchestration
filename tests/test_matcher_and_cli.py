@@ -9,9 +9,9 @@ import pytest
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.job_source import MultiSourceJobAggregator
-from job_match_agent.matcher import JobMatchAgent
 from job_match_agent.models import CandidateProfile, JobOffer
+from job_match_agent.services.job_boards import MultiSourceJobAggregator
+from job_match_agent.services.offer_scorer import JobMatchAgent
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

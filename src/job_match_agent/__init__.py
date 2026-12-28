@@ -1,49 +1,33 @@
 """AI-powered candidate-to-job matching assistant."""
 
-from job_match_agent.application_drafter import ApplicationDrafter, DraftCritic
-from job_match_agent.ats_checker import (
-    ATSCoachingCritic,
-    ATSCompatibilityChecker,
-    CVDocumentReader,
-    DeterministicATSAuditor,
+from job_match_agent.agents import (
+    ApplicationWorkflow,
+    MatchingWorkflow,
+    ReActAgent,
+    RouterAgent,
 )
-from job_match_agent.company_researcher import (
-    CompanyResearcher,
-    DuckDuckGoCompanySearcher,
-)
-from job_match_agent.cv_parser import (
-    CVProfileParser,
-    PdfTextExtractor,
-    format_profile_highlights,
+from job_match_agent.config import (
+    AGENT_LLM_ENV_PREFIXES,
+    AGENT_REGISTRY,
+    ALL_AGENT_SPECS,
+    AgentLLMSettings,
+    AgentSpec,
+    ExecutionMode,
+    LLMSettings,
 )
 from job_match_agent.graph import (
-    ALL_AGENT_SPECS,
+    ChatBlackboardState,
     JobMatchOrchestrator,
+    MainOrchestrator,
+    MatchingState,
     MultiAgentOrchestrator,
     ScopedExecutorAgent,
     ScopingRouter,
+    WorkerScoreState,
     build_agent_tools,
 )
-from job_match_agent.job_source import (
-    AdzunaJobSource,
-    ArbeitnowJobSource,
-    BaseJobSource,
-    FranceTravailJobSource,
-    HimalayasJobSource,
-    JobicyJobSource,
-    JsonJobSource,
-    MultiSourceJobAggregator,
-    ProfileLoader,
-    RemoteOKJobSource,
-    RemotiveJobSource,
-)
-from job_match_agent.llm_client import LangChainOpenAIClient
-from job_match_agent.matcher import JobMatchAgent
 from job_match_agent.mcp_server import create_mcp_server
 from job_match_agent.models import (
-    AGENT_LLM_ENV_PREFIXES,
-    AgentLLMSettings,
-    AgentSpec,
     AgentTask,
     ApplicationDraftPayload,
     ApplicationDraftResult,
@@ -63,7 +47,6 @@ from job_match_agent.models import (
     ExperienceLevel,
     JobMatchResult,
     JobOffer,
-    LLMSettings,
     MultiAgentTurnResult,
     RoadmapMilestone,
     ScopingDecision,
@@ -72,12 +55,41 @@ from job_match_agent.models import (
     ToolDescriptor,
     WorkMode,
 )
-from job_match_agent.offer_loader import SingleOfferLoader
-from job_match_agent.skill_gap_advisor import SkillGapAdvisor, SkillGapCritic
+from job_match_agent.services import (
+    AdzunaJobSource,
+    ApplicationDrafter,
+    ArbeitnowJobSource,
+    ATSCoachingCritic,
+    ATSCompatibilityChecker,
+    BaseJobSource,
+    CompanyResearcher,
+    CVDocumentReader,
+    CVProfileParser,
+    DeterministicATSAuditor,
+    DraftCritic,
+    DuckDuckGoCompanySearcher,
+    FranceTravailJobSource,
+    HimalayasJobSource,
+    JobicyJobSource,
+    JobMatchAgent,
+    JsonJobSource,
+    LangChainOpenAIClient,
+    MultiSourceJobAggregator,
+    OfferScorer,
+    PdfTextExtractor,
+    ProfileLoader,
+    RemoteOKJobSource,
+    RemotiveJobSource,
+    SingleOfferLoader,
+    SkillGapAdvisor,
+    SkillGapCritic,
+    format_profile_highlights,
+)
 
 __all__ = [
     "__version__",
     "AGENT_LLM_ENV_PREFIXES",
+    "AGENT_REGISTRY",
     "ALL_AGENT_SPECS",
     "AgentLLMSettings",
     "AgentSpec",
@@ -85,6 +97,7 @@ __all__ = [
     "ApplicationDraftPayload",
     "ApplicationDraftResult",
     "ApplicationDrafter",
+    "ApplicationWorkflow",
     "ATSCheckItem",
     "ATSCoachingCritic",
     "ATSCoachingPayload",
@@ -98,6 +111,7 @@ __all__ = [
     "CVDocumentReader",
     "CVProfileParser",
     "CandidateProfile",
+    "ChatBlackboardState",
     "CompanyResearchBrief",
     "CompanyResearcher",
     "CompanySearchResult",
@@ -107,6 +121,7 @@ __all__ = [
     "DraftCritic",
     "DuckDuckGoCompanySearcher",
     "EducationEntry",
+    "ExecutionMode",
     "ExecutorTrace",
     "ExperienceEntry",
     "ExperienceLevel",
@@ -121,14 +136,20 @@ __all__ = [
     "JsonJobSource",
     "LLMSettings",
     "LangChainOpenAIClient",
+    "MainOrchestrator",
+    "MatchingState",
+    "MatchingWorkflow",
     "MultiAgentOrchestrator",
     "MultiAgentTurnResult",
     "MultiSourceJobAggregator",
+    "OfferScorer",
     "PdfTextExtractor",
     "ProfileLoader",
+    "ReActAgent",
     "RemoteOKJobSource",
     "RemotiveJobSource",
     "RoadmapMilestone",
+    "RouterAgent",
     "ScopedExecutorAgent",
     "ScopingDecision",
     "ScopingRouter",
@@ -139,10 +160,11 @@ __all__ = [
     "SkillGapReport",
     "ToolDescriptor",
     "WorkMode",
+    "WorkerScoreState",
     "build_agent_tools",
     "create_mcp_server",
     "format_profile_highlights",
 ]
 
-JobAgent = JobMatchAgent
+JobAgent = OfferScorer
 __version__ = "0.1.0"

@@ -12,19 +12,37 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from pydantic import ValidationError
 from rich.console import Console
 
+from job_match_agent.agents import (
+    ApplicationWorkflow,
+    MatchingWorkflow,
+    ReActAgent,
+    RouterAgent,
+    build_discovery_agent,
+    enforce_task_prerequisites,
+    format_redacted_discovery_context,
+    redact_profile_for_discovery,
+)
 from job_match_agent.cli import JobAgentCLI
+from job_match_agent.config import AGENT_REGISTRY
 from job_match_agent.graph import (
     AGENT_SPECS_BY_ROLE,
     ALL_AGENT_SPECS,
     EXECUTOR_AGENT_SPECS,
     SCOPING_AGENT_SPEC,
     TOOL_CATALOG,
+    MainOrchestrator,
     MultiAgentOrchestrator,
     ScopedExecutorAgent,
     ScopingRouter,
     build_agent_tools,
 )
-from job_match_agent.models import LLMSettings, ScopingDecision
+from job_match_agent.models import (
+    AgentTask,
+    CandidateProfile,
+    ExecutorTrace,
+    LLMSettings,
+    ScopingDecision,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -95,6 +113,15 @@ def test_agent_specs_cover_all_eleven_tools_with_zero_overlap() -> None:
     assert len(seen_tools) == len(set(seen_tools)) == 11
     assert set(seen_tools) == {d.name for d in TOOL_CATALOG}
 
+    assert AGENT_REGISTRY["scoping_agent"].execution_mode == "router"
+    assert AGENT_REGISTRY["agent_profile"].execution_mode == "react"
+    assert AGENT_REGISTRY["agent_discovery"].execution_mode == "react"
+    assert AGENT_REGISTRY["agent_cv"].execution_mode == "react"
+    assert AGENT_REGISTRY["agent_matching"].execution_mode == "workflow"
+    assert AGENT_REGISTRY["agent_application"].execution_mode == "workflow"
+    assert AGENT_REGISTRY["scoping_agent"].default_temperature == 0.0
+    assert AGENT_REGISTRY["agent_application"].default_temperature == 0.4
+
 
 def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping(
     tmp_path: Path,
@@ -120,13 +147,25 @@ def test_scoped_executor_enforces_strict_allowlist_and_rejects_scoping(
             chat_model=fake_chat_model,
         )
 
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
         profile_cache_dir=tmp_path,
     )
+    assert set(orchestrator.executors.keys()) == {
+        "agent_profile",
+        "agent_discovery",
+        "agent_cv",
+    }
+    assert set(orchestrator.workflows.keys()) == {
+        "agent_matching",
+        "agent_application",
+    }
+    assert isinstance(orchestrator.workflows["agent_matching"], MatchingWorkflow)
+    assert isinstance(orchestrator.workflows["agent_application"], ApplicationWorkflow)
     for role, executor in orchestrator.executors.items():
+        assert isinstance(executor, ReActAgent)
         assert executor.tool_names == AGENT_SPECS_BY_ROLE[role].allowed_tools
 
 
@@ -559,7 +598,7 @@ def test_multi_agent_cv_onboarding_edit_confirm_and_view_profile(
     tmp_path: Path,
 ) -> None:
     """CV onboarding should auto-save, support edits, confirm, and view anytime."""
-    from job_match_agent.cv_parser import PdfTextExtractor
+    from job_match_agent.services.cv_parser import PdfTextExtractor
 
     monkeypatch.setattr(
         PdfTextExtractor,
@@ -760,7 +799,7 @@ def test_multi_agent_chains_fetched_offers_to_matching_and_hides_cv_path(
     tmp_path: Path,
 ) -> None:
     """Fetched offers should persist to session state and skip CV PDF re-parsing."""
-    from job_match_agent.cv_parser import PdfTextExtractor
+    from job_match_agent.services.cv_parser import PdfTextExtractor
 
     monkeypatch.setattr(
         PdfTextExtractor,
@@ -933,22 +972,23 @@ def test_multi_agent_chains_fetched_offers_to_matching_and_hides_cv_path(
     cached_offers = json.loads(offers_cache_path.read_text(encoding="utf-8"))
     assert len(cached_offers) == 2
 
-    # Once active_profile_path exists, discovery and matching must NOT receive cv_path.
+    # Once active_profile_path exists, discovery must NOT receive cv_path or PII name.
     assert "Active CV PDF:" not in seen_contexts["discovery"]
+    assert "Samira Benali" not in seen_contexts["discovery"]
     assert str(profile_cache_path) in seen_contexts["discovery"]
 
     match_turn = orchestrator.chat("score them", thread_id="chain-1")
     assert match_turn.tool_calls_made == ["match_and_rank_jobs"]
     assert str(offers_cache_path) in scoping_llm.prompts[2]
-    assert str(offers_cache_path) in seen_contexts["matching"]
-    assert str(profile_cache_path) in seen_contexts["matching"]
-    assert "Active CV PDF:" not in seen_contexts["matching"]
+    # Matching runs directly as a workflow subgraph — zero ReAct wrapper call!
+    assert "matching" not in seen_contexts
+    assert "Ranked Job Matches" in match_turn.reply
 
 
 def test_executor_receives_multiline_offer_and_recovers_from_tool_value_error(
     tmp_path: Path,
 ) -> None:
-    """Executors should get full verbatim user input and survive ToolNode errors."""
+    """Matching workflow should score pasted multiline offers with 0 ReAct calls."""
     multiline_offer = (
         "match and score this offer with my profile:\n"
         "Assistant Ressources Humaines - H/F\n"
@@ -965,6 +1005,12 @@ def test_executor_receives_multiline_offer_and_recovers_from_tool_value_error(
                         {
                             "agent": "agent_matching",
                             "instruction": "Compare the user's pasted offer.",
+                            "params": {
+                                "mode": "compare",
+                                "profile_path": str(
+                                    REPO_ROOT / "examples" / "candidate_profile.json"
+                                ),
+                            },
                         }
                     ],
                     "reasoning": "Single-offer comparison.",
@@ -973,80 +1019,20 @@ def test_executor_receives_multiline_offer_and_recovers_from_tool_value_error(
         ]
     )
 
-    seen_prompts: list[str] = []
-    tool_error_seen = False
-    attempt = 0
-
-    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
-        del tools
-        runnable = MagicMock()
-
-        def _invoke(messages: list[BaseMessage]) -> AIMessage:
-            nonlocal attempt, tool_error_seen
-            last = messages[-1]
-            if isinstance(last, HumanMessage):
-                seen_prompts.append(str(last.content))
-            if getattr(last, "type", "") == "tool":
-                if "Provide at least one of offer_url" in str(last.content):
-                    tool_error_seen = True
-                    return AIMessage(
-                        content="",
-                        tool_calls=[
-                            {
-                                "name": "compare_cv_to_offer",
-                                "args": {
-                                    "profile_path": str(
-                                        REPO_ROOT
-                                        / "examples"
-                                        / "candidate_profile.json"
-                                    ),
-                                    "offer_text": multiline_offer,
-                                },
-                                "id": "call_cmp_retry",
-                                "type": "tool_call",
-                            }
-                        ],
-                    )
-                return AIMessage(content="Scored pasted offer successfully.")
-            attempt += 1
-            if attempt == 1:
-                return AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "name": "compare_cv_to_offer",
-                            "args": {
-                                "profile_path": str(
-                                    REPO_ROOT / "examples" / "candidate_profile.json"
-                                ),
-                            },
-                            "id": "call_cmp_bad",
-                            "type": "tool_call",
-                        }
-                    ],
-                )
-            return AIMessage(content="Done.")
-
-        runnable.invoke.side_effect = _invoke
-        return runnable
-
     fake_chat_model = MagicMock()
-    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
-
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_FakeToolBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        scoping_router=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
     turn = orchestrator.chat(multiline_offer, thread_id="paste-recover-1")
-    assert tool_error_seen is True
-    assert "Original user message:" in seen_prompts[0]
-    assert "Assistant Ressources Humaines - H/F" in seen_prompts[0]
-    assert "Paris 13e - Inserm" in seen_prompts[0]
-    assert "Scored pasted offer successfully." in turn.reply
+    assert turn.agents_invoked == ["agent_matching"]
+    assert turn.tool_calls_made == ["compare_cv_to_offer"]
+    assert "88/100" in turn.reply
+    fake_chat_model.bind_tools.assert_not_called()
 
 
 def test_cli_chat_survives_blank_lines_and_turn_errors(
@@ -1201,6 +1187,16 @@ def test_multi_agent_draft_application_renders_full_bundle_and_auto_saves(
                         {
                             "agent": "agent_application",
                             "instruction": "Draft application for 5 Degres.",
+                            "params": {
+                                "profile_path": str(
+                                    REPO_ROOT / "examples" / "candidate_profile.json"
+                                ),
+                                "offer_text": (
+                                    "Architecte Data & IA at 5 Degres Toulouse."
+                                ),
+                                "offer_title": "Architecte Data & IA",
+                                "offer_company": "5 Degres Toulouse",
+                            },
                         }
                     ],
                     "reasoning": "Application drafting.",
@@ -1209,55 +1205,19 @@ def test_multi_agent_draft_application_renders_full_bundle_and_auto_saves(
         ]
     )
 
-    step = 0
-
-    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
-        del tools
-        runnable = MagicMock()
-
-        def _invoke(messages: list[BaseMessage]) -> AIMessage:
-            nonlocal step
-            last = messages[-1]
-            if getattr(last, "type", "") == "tool":
-                # Simulate an LLM that only summarizes that drafting succeeded.
-                return AIMessage(content="Draft ready for review.")
-            step += 1
-            return AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "draft_application",
-                        "args": {
-                            "profile_path": str(
-                                REPO_ROOT / "examples" / "candidate_profile.json"
-                            ),
-                            "offer_text": "Architecte Data & IA at 5 Degres Toulouse.",
-                            "offer_title": "Architecte Data & IA",
-                            "offer_company": "5 Degres Toulouse",
-                        },
-                        "id": "call_draft_1",
-                        "type": "tool_call",
-                    }
-                ],
-            )
-
-        runnable.invoke.side_effect = _invoke
-        return runnable
-
     fake_chat_model = MagicMock()
-    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
-
-    orchestrator = MultiAgentOrchestrator(
+    orchestrator = MainOrchestrator(
         settings=LLMSettings(),
         llm_client=_DraftBackendLLM(),
         chat_model=fake_chat_model,
-        scoping_router=ScopingRouter(llm_client=scoping_llm),
+        scoping_router=RouterAgent(llm_client=scoping_llm),
         profile_cache_dir=tmp_path,
     )
 
     turn = orchestrator.chat("Draft cover letter and email", thread_id="app-1")
     draft_path = tmp_path / "draft_app-1.md"
     assert draft_path.is_file()
+    fake_chat_model.bind_tools.assert_not_called()
     assert "## Subject Line" in turn.reply
     assert "## Key Talking Points" in turn.reply
     assert "## Cover Letter" in turn.reply
@@ -1300,7 +1260,7 @@ def test_multi_agent_implicit_confirmation_on_direct_action(
     tmp_path: Path,
 ) -> None:
     """Jumping straight to job search after CV import confirms the profile."""
-    from job_match_agent.cv_parser import PdfTextExtractor
+    from job_match_agent.services.cv_parser import PdfTextExtractor
 
     monkeypatch.setattr(
         PdfTextExtractor,
@@ -1437,7 +1397,7 @@ def test_import_cv_profile_ignores_placeholder_output_paths(
     tmp_path: Path,
 ) -> None:
     """Placeholder output_path labels must not create files in cwd."""
-    from job_match_agent.cv_parser import PdfTextExtractor
+    from job_match_agent.services.cv_parser import PdfTextExtractor
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
@@ -1545,3 +1505,444 @@ def test_import_cv_profile_ignores_placeholder_output_paths(
     )
     assert angle_result["saved_to"] is None
     assert not (tmp_path / "<Suggested Profile Path>").exists()
+
+
+def test_hybrid_same_turn_blackboard_chaining_zero_react_for_workflows(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """One turn chaining profile->discovery->matching->application shares Blackboard."""
+    from job_match_agent.services.cv_parser import PdfTextExtractor
+
+    monkeypatch.setattr(
+        PdfTextExtractor,
+        "extract_text",
+        lambda self, path: "Samira Benali - Senior Python Engineer - CDI Paris",
+    )
+
+    class _FullChainLLM:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            if "resume parser" in system_prompt:
+                return json.dumps(
+                    {
+                        "name": "Samira Benali",
+                        "title": "AI Engineer",
+                        "target_roles": ["AI Engineer"],
+                        "experience_level": "Senior",
+                        "years_experience": 5,
+                        "skills": ["Python", "LangGraph"],
+                        "keywords": ["Python", "CDI"],
+                        "domains": ["AI"],
+                        "contract_types": ["CDI"],
+                        "preferred_locations": ["Paris"],
+                        "work_modes": ["Hybrid"],
+                        "languages": ["English"],
+                        "summary": "AI engineer.",
+                    }
+                )
+            if "cover_letter" in system_prompt or "Draft a tailored" in user_prompt:
+                return json.dumps(
+                    {
+                        "subject_line": "Application for AI Engineer role",
+                        "cover_letter": (
+                            "Dear Hiring Team, I am excited to apply for this AI "
+                            "Engineer role. My experience in Python and LangGraph "
+                            "allows me to deliver reliable multi-agent systems."
+                        ),
+                        "recruiter_email": (
+                            "Hello, I am reaching out regarding the AI Engineer role "
+                            "and would love to discuss my Python and LangGraph work."
+                        ),
+                        "linkedin_message": (
+                            "Hi! I just applied for the AI Engineer role and would "
+                            "be glad to connect."
+                        ),
+                        "key_talking_points": [
+                            "5 years building Python & LangGraph systems",
+                            "Strong focus on reliable orchestration",
+                        ],
+                    }
+                )
+            if "synthesizing results" in system_prompt:
+                assert '"tool_outputs"' not in user_prompt
+                return json.dumps(
+                    {"reply": "Profile imported, 2 offers ranked, draft generated."}
+                )
+            return json.dumps(
+                {
+                    "score": 92,
+                    "matching_skills": ["Python"],
+                    "missing_skills": [],
+                    "criteria_alignment": "Strong alignment.",
+                    "tailored_pitch": (
+                        "Strong Python & LangGraph delivery track record."
+                    ),
+                }
+            )
+
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_profile",
+                            "instruction": "Import fake_cv.pdf.",
+                        },
+                        {
+                            "agent": "agent_discovery",
+                            "instruction": "Search local sample offers.",
+                        },
+                        {
+                            "agent": "agent_matching",
+                            "instruction": "Score those fetched offers.",
+                            "params": {"live": False, "limit": 2},
+                        },
+                        {
+                            "agent": "agent_application",
+                            "instruction": "Draft application for #1.",
+                            "params": {"offer_index": 0},
+                        },
+                    ],
+                    "reasoning": "Full same-turn chain.",
+                }
+            ),
+        ]
+    )
+
+    react_roles_invoked: list[str] = []
+    discovery_context_seen: list[str] = []
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        tool_names = [t.name for t in tools]
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            last = messages[-1]
+            if isinstance(last, HumanMessage):
+                if "search_job_offers" in tool_names:
+                    discovery_context_seen.append(str(last.content))
+            if getattr(last, "type", "") == "tool":
+                return AIMessage(content="Step complete.")
+            if "import_cv_profile" in tool_names:
+                react_roles_invoked.append("agent_profile")
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "import_cv_profile",
+                            "args": {"pdf_path": "fake_cv.pdf"},
+                            "id": "c_imp",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            if "search_job_offers" in tool_names:
+                react_roles_invoked.append("agent_discovery")
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_job_offers",
+                            "args": {
+                                "live": False,
+                                "jobs_path": str(
+                                    REPO_ROOT / "examples" / "sample_jobs.json"
+                                ),
+                                "limit": 2,
+                            },
+                            "id": "c_src",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            raise AssertionError(f"Unexpected ReAct call for tools: {tool_names}")
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    orchestrator = MainOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_FullChainLLM(),
+        chat_model=fake_chat_model,
+        scoping_router=RouterAgent(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
+    )
+
+    turn = orchestrator.chat(
+        "Import fake_cv.pdf, find jobs, rank them, draft #1",
+        thread_id="hybrid-full-1",
+    )
+    assert turn.agents_invoked == [
+        "agent_profile",
+        "agent_discovery",
+        "agent_matching",
+        "agent_application",
+    ]
+    assert react_roles_invoked == ["agent_profile", "agent_discovery"]
+    assert len(discovery_context_seen) == 1
+    assert "Samira Benali" not in discovery_context_seen[0]
+    assert "Active CV PDF:" not in discovery_context_seen[0]
+    assert "AI Engineer" in discovery_context_seen[0]
+    assert (tmp_path / "draft_hybrid-full-1.md").is_file()
+    assert "Saved draft to:" in turn.reply
+
+
+def test_prerequisite_guards_enforce_profile_and_live_fallback() -> None:
+    """Python guards should block missing profiles and auto-prepend PDF imports."""
+    missing_profile_decision = ScopingDecision(
+        action="delegate",
+        tasks=[AgentTask(agent="agent_matching", instruction="Rank jobs")],
+        reasoning="Match requested.",
+    )
+    clarified = enforce_task_prerequisites(
+        missing_profile_decision,
+        {"user_input": "Rank matching jobs for me"},
+    )
+    assert clarified.action == "clarify"
+    assert "PDF CV" in clarified.reply
+
+    with_pdf = enforce_task_prerequisites(
+        missing_profile_decision,
+        {"user_input": "Match offers for my_resume.pdf"},
+    )
+    assert with_pdf.action == "delegate"
+    assert with_pdf.tasks[0].agent == "agent_profile"
+    assert with_pdf.tasks[0].params["pdf_path"] == "my_resume.pdf"
+    assert with_pdf.tasks[1].agent == "agent_matching"
+
+    empty_offers_decision = ScopingDecision(
+        action="delegate",
+        tasks=[
+            AgentTask(
+                agent="agent_matching",
+                instruction="Score jobs",
+                params={"live": False},
+            )
+        ],
+    )
+    adjusted = enforce_task_prerequisites(
+        empty_offers_decision,
+        {"user_input": "score offers", "active_profile_path": "p.json"},
+    )
+    assert adjusted.tasks[0].params["live"] is True
+    assert adjusted.tasks[0].params["sources"] == ["all"]
+
+
+def test_rgpd_redaction_strips_pii_for_discovery() -> None:
+    """Discovery context must strip PII while keeping search criteria."""
+    profile = CandidateProfile(
+        name="Jean Dupont",
+        title="ML Engineer",
+        target_roles=["ML Engineer", "AI Engineer"],
+        experience_level="Senior",
+        years_experience=6,
+        skills=["Python", "PyTorch"],
+        preferred_locations=["Paris", "Lyon"],
+        mobility="France",
+        contract_types=["CDI"],
+        work_modes=["Hybrid"],
+        domains=["AI"],
+        languages=["French"],
+        excluded_terms=["PHP"],
+        summary="Jean Dupont has built ML pipelines at SecretCorp.",
+    )
+    projected = redact_profile_for_discovery(profile)
+    assert "name" not in projected
+    assert "summary" not in projected
+    assert "languages" not in projected
+    assert "experiences" not in projected
+    assert projected["target_roles"] == ["ML Engineer", "AI Engineer"]
+    assert projected["skills"] == ["Python", "PyTorch"]
+    assert projected["preferred_locations"] == ["Paris", "Lyon"]
+    assert projected["contract_types"] == ["CDI"]
+
+    rendered = format_redacted_discovery_context(profile)
+    assert "Jean Dupont" not in rendered
+    assert "SecretCorp" not in rendered
+    assert "ML Engineer" in rendered
+
+
+def test_router_synthesize_excludes_raw_tool_outputs() -> None:
+    """RouterAgent.synthesize must never serialize bulky raw tool_outputs JSON."""
+    llm = _ScriptedScopingLLM([json.dumps({"reply": "Clean combined summary."})])
+    router = RouterAgent(llm_client=llm)
+    traces = [
+        ExecutorTrace(
+            agent="agent_discovery",
+            instruction="Search jobs",
+            reply="Found 1 offer.",
+            tool_calls_made=["search_job_offers"],
+            tool_outputs=[
+                {
+                    "tool": "search_job_offers",
+                    "output": {"secret_bulky_blob": "X" * 500},
+                }
+            ],
+        ),
+        ExecutorTrace(
+            agent="agent_matching",
+            instruction="Rank jobs",
+            reply="Top offer scored 90/100.",
+            tool_calls_made=["match_and_rank_jobs"],
+            tool_outputs=[{"tool": "match_and_rank_jobs", "output": {"raw": 123}}],
+        ),
+    ]
+    reply = router.synthesize("Search and rank jobs", traces)
+    assert reply == "Clean combined summary."
+    assert "secret_bulky_blob" not in llm.prompts[-1]
+    assert "tool_outputs" not in llm.prompts[-1]
+
+
+def test_react_agent_compacts_tool_descriptions_for_model_but_keeps_full_blackboard(
+    tmp_path: Path,
+) -> None:
+    """ReActAgent compacts long descriptions for LLM while preserving full data."""
+    long_desc = ("Detailed Python and LangGraph engineering role. " * 20).strip()
+    jobs_file = tmp_path / "long_jobs.json"
+    jobs_file.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "job-long-1",
+                    "title": "AI Engineer",
+                    "company": "Acme AI",
+                    "location": "Paris",
+                    "contract_type": "CDI",
+                    "description": long_desc,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    tools = build_agent_tools(llm_client=_FakeToolBackendLLM(), settings=LLMSettings())
+    model_seen_tool_content: list[str] = []
+
+    def _fake_bind_tools(bound_tools: list[Any]) -> MagicMock:
+        del bound_tools
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            last = messages[-1]
+            if getattr(last, "type", "") == "tool":
+                model_seen_tool_content.append(str(last.content))
+                return AIMessage(content="Found 1 AI Engineer offer.")
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_job_offers",
+                        "args": {
+                            "live": False,
+                            "jobs_path": str(jobs_file),
+                            "limit": 1,
+                        },
+                        "id": "call_long_1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    discovery = build_discovery_agent(tools, fake_chat_model)
+    trace = discovery.execute("Search long jobs")
+    assert len(model_seen_tool_content) == 1
+    model_payload = json.loads(model_seen_tool_content[0])
+    assert len(model_payload["offers"][0]["description"]) < len(long_desc)
+    assert model_payload["offers"][0]["description"].endswith("...")
+    # Full description preserved in trace.tool_outputs for Blackboard persistence!
+    full_offer = trace.tool_outputs[0]["output"]["offers"][0]
+    assert full_offer["description"] == long_desc
+
+
+def test_step_count_and_empty_discovery_recovery_guard(tmp_path: Path) -> None:
+    """Empty discovery before match triggers recovery once; step cap stops loops."""
+    empty_jobs = tmp_path / "empty_jobs.json"
+    empty_jobs.write_text("[]", encoding="utf-8")
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": [
+                        {
+                            "agent": "agent_discovery",
+                            "instruction": "Search empty local offers.",
+                        },
+                        {
+                            "agent": "agent_matching",
+                            "instruction": "Match fetched offers.",
+                            "params": {"live": False},
+                        },
+                    ],
+                    "reasoning": "Discover then match.",
+                }
+            ),
+            json.dumps(
+                {
+                    "action": "direct_reply",
+                    "reply": "No matching offers were found; try broader filters.",
+                    "tasks": [],
+                    "reasoning": "Recovered cleanly after empty discovery.",
+                }
+            ),
+        ]
+    )
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        del tools
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            last = messages[-1]
+            if getattr(last, "type", "") == "tool":
+                return AIMessage(content="Found 0 offers.")
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_job_offers",
+                        "args": {
+                            "live": False,
+                            "jobs_path": str(empty_jobs),
+                            "limit": 2,
+                        },
+                        "id": "call_empty_1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    orchestrator = MainOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_FakeToolBackendLLM(),
+        chat_model=fake_chat_model,
+        scoping_router=RouterAgent(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
+    )
+    # Seed active_profile_path implicitly via task param? No, test direct route:
+    turn = orchestrator.chat(
+        "Find and match offers using examples/candidate_profile.json",
+        thread_id="recover-1",
+    )
+    assert turn.action == "direct_reply"
+    assert "No matching offers" in turn.reply
+    assert len(scoping_llm.prompts) == 2

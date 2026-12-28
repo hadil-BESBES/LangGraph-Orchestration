@@ -10,14 +10,17 @@ from typing import Literal
 from dotenv import load_dotenv
 from mcp.server.mcpserver import MCPServer
 
-from job_match_agent.graph.tools import TOOL_CATALOG, build_agent_tools
-from job_match_agent.graph.workflow import JobMatchOrchestrator
-from job_match_agent.llm_client import LangChainOpenAIClient, SupportsJsonCompletion
-from job_match_agent.models import (
+from job_match_agent.agents.matching_workflow import MatchingWorkflow
+from job_match_agent.config.llm_config import (
     AGENT_LLM_ENV_PREFIXES,
     AgentLLMSettings,
     AgentRole,
     LLMSettings,
+)
+from job_match_agent.graph.tools import TOOL_CATALOG, build_agent_tools
+from job_match_agent.services.llm_client import (
+    LangChainOpenAIClient,
+    SupportsJsonCompletion,
 )
 
 MCP_SERVER_NAME = "job-search-agent"
@@ -40,7 +43,7 @@ TransportMode = Literal["stdio", "streamable-http", "sse"]
 def create_mcp_server(
     llm_client: SupportsJsonCompletion | None = None,
     settings: LLMSettings | None = None,
-    orchestrator: JobMatchOrchestrator | None = None,
+    orchestrator: MatchingWorkflow | None = None,
     server_name: str = MCP_SERVER_NAME,
     agent_llm_settings: AgentLLMSettings | None = None,
 ) -> MCPServer:
@@ -59,7 +62,7 @@ def create_mcp_server(
             ``LangChainOpenAIClient`` instances from ``agent_llm_settings``.
         settings: Optional shared ``LLMSettings`` fallback when
             ``agent_llm_settings`` is omitted.
-        orchestrator: Optional pre-built ``JobMatchOrchestrator`` instance.
+        orchestrator: Optional pre-built ``MatchingWorkflow`` instance.
         server_name: Public MCP server name advertised to clients.
         agent_llm_settings: Optional resolved per-agent LLM settings routing each
             MCP tool to its specialized agent model and key.

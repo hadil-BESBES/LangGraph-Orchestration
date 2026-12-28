@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
 from job_match_agent.models import (
     CandidateProfile,
     CritiqueVerdict,
@@ -16,6 +15,7 @@ from job_match_agent.models import (
     SkillGapPayload,
     SkillGapReport,
 )
+from job_match_agent.services.llm_client import LLMClientError, SupportsJsonCompletion
 
 if TYPE_CHECKING:
     from job_match_agent.graph.critique_loop import CritiqueLoopRunner

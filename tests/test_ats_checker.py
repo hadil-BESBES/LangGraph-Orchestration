@@ -7,14 +7,14 @@ from pathlib import Path
 
 from rich.console import Console
 
-from job_match_agent.ats_checker import (
+from job_match_agent.cli import JobAgentCLI
+from job_match_agent.graph import build_agent_tools
+from job_match_agent.models import JobOffer, LLMSettings
+from job_match_agent.services.ats_checker import (
     ATSCompatibilityChecker,
     CVDocumentReader,
     DeterministicATSAuditor,
 )
-from job_match_agent.cli import JobAgentCLI
-from job_match_agent.graph import build_agent_tools
-from job_match_agent.models import JobOffer, LLMSettings
 
 _STRONG_CV_TEXT = """
 John Doe
@@ -216,7 +216,7 @@ def test_check_cv_ats_tool_and_cli_command(tmp_path: Path) -> None:
 
 def test_ats_dynamic_keywords_synonyms_and_no_fake_100() -> None:
     """Dynamic extraction, expanded ML vocab, synonyms, and empty-offer handling."""
-    from job_match_agent.ats_checker import _extract_offer_keywords
+    from job_match_agent.services.ats_checker import _extract_offer_keywords
 
     ml_offer = JobOffer(
         id="ml-1",

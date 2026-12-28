@@ -11,8 +11,6 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 from pypdf import PdfReader
 
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
-from job_match_agent.matching.text import matches_any_synonym
 from job_match_agent.models import (
     ATSCheckItem,
     ATSCoachingPayload,
@@ -21,6 +19,8 @@ from job_match_agent.models import (
     CritiqueVerdict,
     JobOffer,
 )
+from job_match_agent.services.llm_client import LLMClientError, SupportsJsonCompletion
+from job_match_agent.services.text_matching import matches_any_synonym
 
 if TYPE_CHECKING:
     from job_match_agent.graph.critique_loop import CritiqueLoopRunner

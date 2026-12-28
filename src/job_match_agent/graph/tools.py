@@ -9,36 +9,34 @@ from uuid import uuid4
 
 from langchain_core.tools import BaseTool, tool
 
-from job_match_agent.application_drafter import ApplicationDrafter
-from job_match_agent.ats_checker import ATSCompatibilityChecker
-from job_match_agent.company_researcher import CompanyResearcher
-from job_match_agent.cv_parser import (
+from job_match_agent.agents.matching_workflow import MatchingWorkflow
+from job_match_agent.config.llm_config import AgentLLMSettings, AgentRole, LLMSettings
+from job_match_agent.models import (
+    ApplicationDraftResult,
+    ATSCompatibilityReport,
+    CandidateProfile,
+    CompanyResearchBrief,
+    SkillGapReport,
+    ToolDescriptor,
+)
+from job_match_agent.services.application_drafter import ApplicationDrafter
+from job_match_agent.services.ats_checker import ATSCompatibilityChecker
+from job_match_agent.services.company_researcher import CompanyResearcher
+from job_match_agent.services.cv_parser import (
     CVProfileParser,
     format_profile_highlights,
     normalize_contract_types,
     normalize_work_modes,
 )
-from job_match_agent.graph.workflow import JobMatchOrchestrator
-from job_match_agent.job_source import (
+from job_match_agent.services.job_boards import (
     JsonJobSource,
     MultiSourceJobAggregator,
     ProfileLoader,
 )
-from job_match_agent.llm_client import SupportsJsonCompletion
-from job_match_agent.matching.text import profile_relevance_score
-from job_match_agent.models import (
-    AgentLLMSettings,
-    AgentRole,
-    ApplicationDraftResult,
-    ATSCompatibilityReport,
-    CandidateProfile,
-    CompanyResearchBrief,
-    LLMSettings,
-    SkillGapReport,
-    ToolDescriptor,
-)
-from job_match_agent.offer_loader import SingleOfferLoader
-from job_match_agent.skill_gap_advisor import SkillGapAdvisor
+from job_match_agent.services.llm_client import SupportsJsonCompletion
+from job_match_agent.services.offer_loader import SingleOfferLoader
+from job_match_agent.services.skill_gap_advisor import SkillGapAdvisor
+from job_match_agent.services.text_matching import profile_relevance_score
 
 TOOL_CATALOG: tuple[ToolDescriptor, ...] = (
     ToolDescriptor(
@@ -311,7 +309,7 @@ def _format_ats_report_markdown(report: ATSCompatibilityReport) -> str:
 def build_agent_tools(
     llm_client: SupportsJsonCompletion,
     settings: LLMSettings | None = None,
-    orchestrator: JobMatchOrchestrator | None = None,
+    orchestrator: MatchingWorkflow | None = None,
     llm_clients_by_role: Mapping[AgentRole, SupportsJsonCompletion] | None = None,
     agent_llm_settings: AgentLLMSettings | None = None,
 ) -> list[BaseTool]:
@@ -321,7 +319,7 @@ def build_agent_tools(
         llm_client: Active default LLM client implementing
             ``SupportsJsonCompletion``.
         settings: Optional resolved ``LLMSettings`` for metadata reporting.
-        orchestrator: Optional pre-built ``JobMatchOrchestrator`` instance.
+        orchestrator: Optional pre-built ``MatchingWorkflow`` instance.
         llm_clients_by_role: Optional per-role ``SupportsJsonCompletion`` map
             routing specialized tools to role-specific models/keys.
         agent_llm_settings: Optional resolved ``AgentLLMSettings`` for masked
@@ -341,7 +339,7 @@ def build_agent_tools(
     def _client_for(role: AgentRole) -> SupportsJsonCompletion:
         return role_clients.get(role, llm_client)
 
-    active_orchestrator = orchestrator or JobMatchOrchestrator(
+    active_orchestrator = orchestrator or MatchingWorkflow(
         llm_client=_client_for("agent_matching"),
         cv_parser=CVProfileParser(llm_client=_client_for("agent_profile")),
     )

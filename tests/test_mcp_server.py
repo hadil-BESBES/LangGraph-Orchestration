@@ -10,8 +10,6 @@ from typing import Any
 import pytest
 
 import mcp_server as root_mcp_server
-from job_match_agent.company_researcher import DuckDuckGoCompanySearcher
-from job_match_agent.cv_parser import PdfTextExtractor
 from job_match_agent.graph.tools import TOOL_CATALOG
 from job_match_agent.mcp_server import (
     MCP_SERVER_NAME,
@@ -20,6 +18,8 @@ from job_match_agent.mcp_server import (
     main,
 )
 from job_match_agent.models import CompanySearchResult, LLMSettings
+from job_match_agent.services.company_researcher import DuckDuckGoCompanySearcher
+from job_match_agent.services.cv_parser import PdfTextExtractor
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

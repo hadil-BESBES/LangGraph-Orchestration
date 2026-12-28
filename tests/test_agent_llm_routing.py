@@ -12,16 +12,16 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from job_match_agent.cli import JobAgentCLI
-from job_match_agent.company_researcher import DuckDuckGoCompanySearcher
-from job_match_agent.cv_parser import PdfTextExtractor
 from job_match_agent.graph import MultiAgentOrchestrator, build_agent_tools
-from job_match_agent.llm_client import LangChainOpenAIClient
 from job_match_agent.mcp_server import create_mcp_server
 from job_match_agent.models import (
     AGENT_LLM_ENV_PREFIXES,
     AgentLLMSettings,
     CompanySearchResult,
 )
+from job_match_agent.services.company_researcher import DuckDuckGoCompanySearcher
+from job_match_agent.services.cv_parser import PdfTextExtractor
+from job_match_agent.services.llm_client import LangChainOpenAIClient
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -388,7 +388,7 @@ def test_cli_cv_parsing_always_routes_through_agent_profile(
     tmp_path: Path,
 ) -> None:
     """All CLI subcommands parsing --cv PDFs must use PROFILE_AGENT_LLM settings."""
-    from job_match_agent.cv_parser import CVProfileParser
+    from job_match_agent.services.cv_parser import CVProfileParser
 
     env = {
         "LLM_BASE_URL": "http://localhost:11434/v1",

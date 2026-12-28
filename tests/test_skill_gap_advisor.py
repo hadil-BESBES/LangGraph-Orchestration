@@ -18,7 +18,7 @@ from job_match_agent.models import (
     RoadmapMilestone,
     SkillGapReport,
 )
-from job_match_agent.skill_gap_advisor import SkillGapAdvisor, SkillGapCritic
+from job_match_agent.services.skill_gap_advisor import SkillGapAdvisor, SkillGapCritic
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

@@ -10,8 +10,8 @@ from pathlib import Path
 from pydantic import ValidationError
 from pypdf import PdfReader
 
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
 from job_match_agent.models import CandidateProfile, ExperienceEntry
+from job_match_agent.services.llm_client import LLMClientError, SupportsJsonCompletion
 
 _HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
 _CONTRACT_CONTEXT_RE = re.compile(

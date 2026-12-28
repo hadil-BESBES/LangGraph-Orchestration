@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
-from job_match_agent.matching.text import matches_any_synonym
 from job_match_agent.models import (
     ApplicationDraftPayload,
     ApplicationDraftResult,
@@ -17,6 +15,8 @@ from job_match_agent.models import (
     CritiqueVerdict,
     JobOffer,
 )
+from job_match_agent.services.llm_client import LLMClientError, SupportsJsonCompletion
+from job_match_agent.services.text_matching import matches_any_synonym
 
 if TYPE_CHECKING:
     from job_match_agent.graph.critique_loop import CritiqueLoopRunner
@@ -315,6 +315,15 @@ class ApplicationDrafter:
         if outcome.result is None:
             raise LLMClientError("Application drafting produced no valid result.")
         return outcome.result
+
+    @property
+    def compiled_graph(self) -> Any:
+        """Expose the compiled LangGraph draft-and-critique subgraph.
+
+        Returns:
+            Compiled LangGraph ``StateGraph`` executing the draft retry loop.
+        """
+        return self._runner._graph
 
     def render_mermaid(self) -> str:
         """Render the application drafting self-critique subgraph as Mermaid.

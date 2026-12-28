@@ -1,37 +1,51 @@
-"""LangGraph node implementations for job matching, self-critique, and HITL."""
+"""Deterministic job matching workflow subgraph (Send fan-out + critique)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
-from langgraph.types import interrupt
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, Send, interrupt
 from pydantic import ValidationError
 
-from job_match_agent.cv_parser import CVProfileParser
-from job_match_agent.graph.state import OrchestrationState, WorkerEvaluationState
-from job_match_agent.job_source import (
+from job_match_agent.graph.critique_loop import build_critique_graph
+from job_match_agent.graph.state import MatchingState, WorkerScoreState
+from job_match_agent.models import (
+    AgentTask,
+    CandidateProfile,
+    CritiqueVerdict,
+    ExecutorTrace,
+    JobMatchResult,
+    JobOffer,
+    LLMJobEvaluation,
+)
+from job_match_agent.services.cv_parser import CVProfileParser
+from job_match_agent.services.job_boards import (
     JsonJobSource,
     MultiSourceJobAggregator,
     ProfileLoader,
 )
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
-from job_match_agent.matcher import JobMatchAgent
-from job_match_agent.matching.text import (
+from job_match_agent.services.llm_client import LLMClientError, SupportsJsonCompletion
+from job_match_agent.services.offer_loader import SingleOfferLoader
+from job_match_agent.services.offer_scorer import OfferScorer
+from job_match_agent.services.text_matching import (
     SENIORITY_RANK,
     contains_term,
     infer_offer_seniority_rank,
     matches_any_synonym,
 )
-from job_match_agent.models import (
-    CandidateProfile,
-    CritiqueVerdict,
-    JobMatchResult,
-    JobOffer,
-    LLMJobEvaluation,
-)
-from job_match_agent.offer_loader import SingleOfferLoader
+
+if TYPE_CHECKING:
+    from job_match_agent.graph.state import ChatBlackboardState
+
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _build_candidate_evidence_text(profile: CandidateProfile) -> str:
@@ -209,8 +223,8 @@ def build_worker_nodes(
     llm_client: SupportsJsonCompletion,
     critic: EvaluationCritic,
 ) -> tuple[
-    Callable[[WorkerEvaluationState], dict[str, object]],
-    Callable[[WorkerEvaluationState], dict[str, object]],
+    Callable[[WorkerScoreState], dict[str, object]],
+    Callable[[WorkerScoreState], dict[str, object]],
 ]:
     """Create the ``evaluate_offer`` and ``critique_evaluation`` worker callables.
 
@@ -221,9 +235,9 @@ def build_worker_nodes(
     Returns:
         A ``(evaluate_offer, critique_evaluation)`` node function tuple.
     """
-    matcher = JobMatchAgent(llm_client=llm_client)
+    scorer = OfferScorer(llm_client=llm_client)
 
-    def evaluate_offer(state: WorkerEvaluationState) -> dict[str, object]:
+    def evaluate_offer(state: WorkerScoreState) -> dict[str, object]:
         """Score one job offer and capture transient schema errors for retry.
 
         Args:
@@ -240,7 +254,7 @@ def build_worker_nodes(
         max_retries = max(1, state.get("max_retries", 2))
         profile = state["profile"]
         job = state["job"]
-        system_prompt, user_prompt = matcher.build_prompts(profile, job)
+        system_prompt, user_prompt = scorer.build_prompts(profile, job)
 
         feedback = state.get("critique_feedback", "").strip()
         if feedback:
@@ -281,7 +295,7 @@ def build_worker_nodes(
             "last_error": "",
         }
 
-    def critique_evaluation(state: WorkerEvaluationState) -> dict[str, object]:
+    def critique_evaluation(state: WorkerScoreState) -> dict[str, object]:
         """Validate the latest worker evaluation and annotate ``critique_notes``.
 
         Args:
@@ -313,6 +327,34 @@ def build_worker_nodes(
         }
 
     return evaluate_offer, critique_evaluation
+
+
+def build_offer_scoring_loop(
+    llm_client: SupportsJsonCompletion,
+    critic: EvaluationCritic | None = None,
+) -> Any:
+    """Build and compile the single-offer scoring and self-critique subgraph.
+
+    Args:
+        llm_client: Injected LLM client implementing ``SupportsJsonCompletion``.
+        critic: Optional custom ``EvaluationCritic`` validator.
+
+    Returns:
+        Compiled LangGraph ``StateGraph`` executing the evaluate/critique loop.
+    """
+    active_critic = critic or EvaluationCritic()
+    evaluate_offer, critique_evaluation = build_worker_nodes(
+        llm_client=llm_client,
+        critic=active_critic,
+    )
+
+    return build_critique_graph(
+        WorkerScoreState,
+        generate_node="evaluate_offer",
+        critique_node="critique_evaluation",
+        generate_fn=evaluate_offer,
+        critique_fn=critique_evaluation,
+    )
 
 
 def _apply_overrides_dict(
@@ -413,24 +455,63 @@ def _resolve_hitl_selection(
     return selected
 
 
-class OrchestrationNodes:
-    """Dependency-injected collection of LangGraph workflow node callables."""
+def format_match_results_markdown(
+    ranked: Sequence[JobMatchResult],
+    warnings: Sequence[str] = (),
+) -> str:
+    """Format ranked ``JobMatchResult`` records into a concise Markdown report.
+
+    Args:
+        ranked: Sorted list of scored job matches.
+        warnings: Optional non-fatal acquisition warnings.
+
+    Returns:
+        Markdown-formatted match ranking summary.
+    """
+    if not ranked:
+        warning_line = f"\n\nWarnings: {'; '.join(warnings)}" if warnings else ""
+        return f"No matching job offers were scored.{warning_line}"
+
+    lines = ["## Ranked Job Matches"]
+    for idx, item in enumerate(ranked, start=1):
+        matching = ", ".join(item.matching_skills) or "none"
+        missing = ", ".join(item.missing_skills) or "none"
+        url_line = f" — {item.job.url}" if item.job.url else ""
+        lines.append(
+            f"\n{idx}. **{item.job.title}** @ **{item.job.company}** "
+            f"({item.job.location} | {item.job.contract_type}) — "
+            f"**{item.score}/100**{url_line}\n"
+            f"   - Matching skills: {matching}\n"
+            f"   - Missing skills: {missing}\n"
+            f"   - Alignment: {item.criteria_alignment}\n"
+            f"   - Pitch: {item.tailored_pitch}"
+        )
+    if warnings:
+        lines.append(f"\n_Warnings: {'; '.join(warnings)}_")
+    return "\n".join(lines)
+
+
+class MatchingWorkflow:
+    """Deterministic LangGraph workflow for job acquisition, HITL, and fan-out."""
 
     def __init__(
         self,
         llm_client: SupportsJsonCompletion,
-        worker_graph: Any,
+        checkpointer: BaseCheckpointSaver[Any] | None = None,
+        critic: EvaluationCritic | None = None,
         profile_loader: ProfileLoader | None = None,
         json_job_source: JsonJobSource | None = None,
         offer_loader: SingleOfferLoader | None = None,
         cv_parser: CVProfileParser | None = None,
         on_progress: Callable[[JobOffer], None] | None = None,
     ) -> None:
-        """Initialize orchestration node handlers with injected services.
+        """Initialize and compile the matching LangGraph workflow subgraph.
 
         Args:
-            llm_client: LLM client used for CV parsing and worker evaluation.
-            worker_graph: Compiled ``WorkerEvaluationState`` subgraph.
+            llm_client: LLM client used for CV parsing and offer scoring.
+            checkpointer: Optional LangGraph checkpointer (defaults to
+                ``InMemorySaver``).
+            critic: Optional ``EvaluationCritic`` instance for worker validation.
             profile_loader: Optional JSON profile loader instance.
             json_job_source: Optional local JSON job loader instance.
             offer_loader: Optional single-offer loader for compare mode.
@@ -438,34 +519,37 @@ class OrchestrationNodes:
             on_progress: Optional callback invoked when a worker starts an offer.
         """
         self._llm_client = llm_client
-        self._worker_graph = worker_graph
+        self._worker_graph = build_offer_scoring_loop(
+            llm_client=llm_client,
+            critic=critic,
+        )
+        self._checkpointer: BaseCheckpointSaver[Any] = (
+            checkpointer if checkpointer is not None else InMemorySaver()
+        )
         self._profile_loader = profile_loader or ProfileLoader()
         self._json_job_source = json_job_source or JsonJobSource()
         self._offer_loader = offer_loader or SingleOfferLoader()
         self._cv_parser = cv_parser or CVProfileParser(llm_client=llm_client)
         self._on_progress = on_progress
+        self._graph = self._compile_graph()
 
-    def ingest_profile(self, state: OrchestrationState) -> dict[str, object]:
-        """Load the candidate profile from state, PDF CV, or JSON and apply overrides.
-
-        Args:
-            state: Current top-level orchestration state.
+    @property
+    def compiled_graph(self) -> Any:
+        """Expose the compiled LangGraph ``StateGraph(MatchingState)``.
 
         Returns:
-            Partial state update containing the normalized ``profile``.
-
-        Raises:
-            ValueError: If no profile, CV path, or profile path is provided.
+            Compiled matching workflow graph suitable for subgraph mounting.
         """
+        return self._graph
+
+    def _ingest_profile(self, state: MatchingState) -> dict[str, object]:
         existing = state.get("profile")
         if existing is not None:
             base_profile = existing
         elif state.get("cv_path") is not None:
-            cv_path = Path(state["cv_path"])  # type: ignore[arg-type]
-            base_profile = self._cv_parser.parse_pdf(cv_path)
+            base_profile = self._cv_parser.parse_pdf(Path(state["cv_path"]))  # type: ignore[arg-type]
         elif state.get("profile_path") is not None:
-            profile_path = Path(state["profile_path"])  # type: ignore[arg-type]
-            base_profile = self._profile_loader.load(profile_path)
+            base_profile = self._profile_loader.load(Path(state["profile_path"]))  # type: ignore[arg-type]
         else:
             raise ValueError("Provide a profile, cv_path, or profile_path.")
 
@@ -473,17 +557,18 @@ class OrchestrationNodes:
         profile = _apply_overrides_dict(base_profile, dict(overrides))
         return {"profile": profile}
 
-    def acquire_jobs(self, state: OrchestrationState) -> dict[str, object]:
-        """Fetch job offers from live public APIs or a local JSON file.
-
-        Args:
-            state: Current orchestration state containing source options and profile.
-
-        Returns:
-            Partial state update with ``candidate_jobs``, source metadata, and warnings.
-        """
+    def _acquire_jobs(self, state: MatchingState) -> dict[str, object]:
         limit = state.get("limit", 5)
         profile = state.get("profile")
+
+        existing_jobs = list(state.get("candidate_jobs") or [])
+        if existing_jobs and not state.get("live", False):
+            sliced = existing_jobs[:limit] if limit > 0 else existing_jobs
+            return {
+                "candidate_jobs": sliced,
+                "source_names": ["blackboard"],
+                "source_counts": {"blackboard": len(sliced)},
+            }
 
         if state.get("live", False):
             sources = state.get("sources") or ["all"]
@@ -510,19 +595,7 @@ class OrchestrationNodes:
             "source_counts": {"local": len(jobs)},
         }
 
-    def load_single_offer(self, state: OrchestrationState) -> dict[str, object]:
-        """Load one job offer from URL, file, or inline text for compare mode.
-
-        Args:
-            state: Current orchestration state specifying one offer input source.
-
-        Returns:
-            Partial state update containing the single-item ``candidate_jobs`` list.
-
-        Raises:
-            ValueError: If none of ``offer_url``, ``offer_file``, or ``offer_text``
-                is supplied.
-        """
+    def _load_single_offer(self, state: MatchingState) -> dict[str, object]:
         overrides = state.get("offer_overrides") or {}
         title = overrides.get("title")
         company = overrides.get("company")
@@ -566,15 +639,7 @@ class OrchestrationNodes:
             "source_counts": {offer.source: 1},
         }
 
-    def human_review_gate(self, state: OrchestrationState) -> dict[str, object]:
-        """Optionally pause via LangGraph ``interrupt()`` so a human selects jobs.
-
-        Args:
-            state: Current orchestration state containing ``candidate_jobs``.
-
-        Returns:
-            Partial state update with ``selected_jobs`` approved for fan-out.
-        """
+    def _human_review_gate(self, state: MatchingState) -> dict[str, object]:
         jobs = list(state.get("candidate_jobs") or [])
         if not jobs:
             return {"selected_jobs": []}
@@ -604,19 +669,7 @@ class OrchestrationNodes:
         chosen = _resolve_hitl_selection(jobs, selection)
         return {"selected_jobs": chosen}
 
-    def evaluate_worker(self, state: WorkerEvaluationState) -> dict[str, object]:
-        """Execute the compiled self-critique worker subgraph for one job offer.
-
-        Args:
-            state: Per-offer ``WorkerEvaluationState`` dispatched via ``Send``.
-
-        Returns:
-            Partial state update appending the validated ``JobMatchResult`` to
-            ``evaluated_results``.
-
-        Raises:
-            LLMClientError: If the worker finishes without a valid result.
-        """
+    def _evaluate_worker(self, state: WorkerScoreState) -> dict[str, object]:
         job = state["job"]
         if self._on_progress is not None:
             self._on_progress(job)
@@ -629,17 +682,268 @@ class OrchestrationNodes:
             )
         return {"evaluated_results": [result]}
 
-    def rank_and_filter(self, state: OrchestrationState) -> dict[str, object]:
-        """Filter evaluated matches by ``min_score`` and sort descending by score.
-
-        Args:
-            state: Orchestration state containing ``evaluated_results``.
-
-        Returns:
-            Partial state update containing ``ranked_results``.
-        """
+    def _rank_and_filter(self, state: MatchingState) -> dict[str, object]:
         min_score = state.get("min_score", 0)
         evaluated = list(state.get("evaluated_results") or [])
         filtered = [item for item in evaluated if item.score >= min_score]
         ranked = sorted(filtered, key=lambda item: item.score, reverse=True)
         return {"ranked_results": ranked}
+
+    def _compile_graph(self) -> Any:
+        def route_acquisition(state: MatchingState) -> str:
+            if state.get("mode") == "compare":
+                return "load_single_offer"
+            return "acquire_jobs"
+
+        def fan_out_evaluations(state: MatchingState) -> list[Send] | str:
+            selected_jobs = list(state.get("selected_jobs") or [])
+            profile = state.get("profile")
+            if not selected_jobs or profile is None:
+                return "rank_and_filter"
+
+            max_retries = max(1, state.get("max_retries", 2))
+            return [
+                Send(
+                    "evaluate_worker",
+                    {
+                        "profile": profile,
+                        "job": job,
+                        "max_retries": max_retries,
+                        "attempt": 0,
+                        "critique_feedback": "",
+                        "last_error": "",
+                        "result": None,
+                        "verdict": None,
+                    },
+                )
+                for job in selected_jobs
+            ]
+
+        builder = StateGraph(MatchingState)
+        builder.add_node("ingest_profile", self._ingest_profile)
+        builder.add_node("acquire_jobs", self._acquire_jobs)
+        builder.add_node("load_single_offer", self._load_single_offer)
+        builder.add_node("human_review_gate", self._human_review_gate)
+        builder.add_node("evaluate_worker", self._evaluate_worker)
+        builder.add_node("rank_and_filter", self._rank_and_filter)
+
+        builder.add_edge(START, "ingest_profile")
+        builder.add_conditional_edges(
+            "ingest_profile",
+            route_acquisition,
+            {
+                "acquire_jobs": "acquire_jobs",
+                "load_single_offer": "load_single_offer",
+            },
+        )
+        builder.add_edge("acquire_jobs", "human_review_gate")
+        builder.add_edge("load_single_offer", "human_review_gate")
+        builder.add_conditional_edges(
+            "human_review_gate",
+            fan_out_evaluations,
+            ["evaluate_worker", "rank_and_filter"],
+        )
+        builder.add_edge("evaluate_worker", "rank_and_filter")
+        builder.add_edge("rank_and_filter", END)
+
+        return builder.compile(checkpointer=self._checkpointer)
+
+    def run(
+        self,
+        initial_state: MatchingState,
+        thread_id: str = "default",
+    ) -> dict[str, Any]:
+        """Execute the matching workflow from ``initial_state`` on ``thread_id``.
+
+        Args:
+            initial_state: Initial ``MatchingState`` payload.
+            thread_id: Checkpoint thread identifier for stateful execution.
+
+        Returns:
+            Final or interrupted LangGraph state dictionary.
+        """
+        config = {"configurable": {"thread_id": thread_id}}
+        return dict(self._graph.invoke(initial_state, config=config))
+
+    def resume(
+        self,
+        resume_value: object,
+        thread_id: str = "default",
+    ) -> dict[str, Any]:
+        """Resume an interrupted workflow run with human feedback.
+
+        Args:
+            resume_value: Selection payload forwarded to ``Command(resume=...)``.
+            thread_id: Checkpoint thread identifier of the paused run.
+
+        Returns:
+            Completed LangGraph state dictionary after resuming.
+        """
+        config = {"configurable": {"thread_id": thread_id}}
+        return dict(self._graph.invoke(Command(resume=resume_value), config=config))
+
+    def run_from_blackboard(
+        self,
+        state: ChatBlackboardState,
+        task: AgentTask,
+        thread_id: str,
+    ) -> tuple[ExecutorTrace, dict[str, Any]]:
+        """Execute matching directly from Blackboard state (0 ReAct LLM calls).
+
+        Args:
+            state: Current ``ChatBlackboardState`` snapshot.
+            task: Delegated ``AgentTask`` carrying optional structured ``params``.
+            thread_id: Parent conversation thread ID.
+
+        Returns:
+            A ``(trace, blackboard_updates)`` tuple containing the formatted
+            ranking summary and updated ``ranked_matches``.
+        """
+        params = dict(task.params or {})
+        user_input = str(state.get("user_input") or "").strip()
+        profile = state.get("candidate_profile")
+        active_profile_path = str(state.get("active_profile_path") or "").strip()
+        profile_path_param = params.get("profile_path")
+        profile_path: Path | None = None
+        if profile is None:
+            if profile_path_param:
+                profile_path = Path(str(profile_path_param))
+            elif active_profile_path:
+                profile_path = Path(active_profile_path)
+            else:
+                sample = _REPO_ROOT / "examples" / "candidate_profile.json"
+                if sample.is_file():
+                    profile_path = sample
+
+        blackboard_offers = list(state.get("job_offers") or [])
+        active_offers_path = str(state.get("active_offers_path") or "").strip()
+
+        url_match = _URL_RE.search(user_input)
+        explicit_compare = params.get("mode") == "compare" or any(
+            params.get(k) for k in ("offer_url", "offer_file", "offer_text")
+        )
+        implicit_compare = (
+            not explicit_compare
+            and not blackboard_offers
+            and not active_offers_path
+            and not params.get("live")
+            and bool(url_match or ("\n" in user_input and len(user_input) >= 40))
+        )
+        is_compare = explicit_compare or implicit_compare
+
+        limit = int(params.get("limit") or 5)
+        min_score = int(params.get("min_score") or 0)
+        max_retries = int(params.get("max_retries") or 2)
+
+        matching_input: MatchingState
+        if is_compare:
+            offer_url = params.get("offer_url") or (
+                url_match.group(0)
+                if (url_match and not params.get("offer_text"))
+                else None
+            )
+            offer_file = params.get("offer_file")
+            offer_text = params.get("offer_text") or (
+                None if (offer_url or offer_file) else user_input
+            )
+            matching_input = {
+                "mode": "compare",
+                "profile": profile,
+                "profile_path": profile_path,
+                "offer_url": str(offer_url) if offer_url else None,
+                "offer_file": Path(str(offer_file)) if offer_file else None,
+                "offer_text": str(offer_text) if offer_text else None,
+                "offer_overrides": {
+                    "title": params.get("offer_title"),
+                    "company": params.get("offer_company"),
+                },
+                "max_retries": max_retries,
+                "enable_hitl": False,
+            }
+            tool_name = "compare_cv_to_offer"
+        else:
+            raw_sources = params.get("sources")
+            if isinstance(raw_sources, str):
+                sources = [s.strip() for s in raw_sources.split(",") if s.strip()]
+            elif isinstance(raw_sources, list):
+                sources = [str(s).strip() for s in raw_sources if str(s).strip()]
+            else:
+                sources = ["all"]
+
+            has_cached_offers = bool(
+                blackboard_offers or active_offers_path or params.get("jobs_path")
+            )
+            live = (
+                bool(params["live"])
+                if "live" in params and params["live"] is not None
+                else not has_cached_offers
+            )
+            jobs_path: Path | None = None
+            candidate_jobs: list[JobOffer] = []
+            if not live:
+                if params.get("jobs_path"):
+                    jobs_path = Path(str(params["jobs_path"]))
+                elif blackboard_offers:
+                    candidate_jobs = blackboard_offers
+                elif active_offers_path:
+                    jobs_path = Path(active_offers_path)
+
+            matching_input = {
+                "mode": "match",
+                "profile": profile,
+                "profile_path": profile_path,
+                "live": live,
+                "sources": sources or ["all"],
+                "jobs_path": jobs_path,
+                "candidate_jobs": candidate_jobs,
+                "keyword": params.get("keyword"),
+                "limit": limit,
+                "min_score": min_score,
+                "max_retries": max_retries,
+                "enable_hitl": False,
+            }
+            tool_name = "match_and_rank_jobs"
+
+        run_id = f"{thread_id}-match-{uuid4().hex[:6]}"
+        final_state = self.run(matching_input, thread_id=run_id)
+        ranked: list[JobMatchResult] = list(final_state.get("ranked_results") or [])
+        warnings: list[str] = list(final_state.get("warnings") or [])
+        reply = format_match_results_markdown(ranked, warnings=warnings)
+
+        if is_compare:
+            tool_output = (
+                {"result": ranked[0].model_dump()} if ranked else {"result": None}
+            )
+        else:
+            tool_output = {
+                "count": len(ranked),
+                "results": [item.model_dump() for item in ranked],
+                "warnings": warnings,
+            }
+
+        trace = ExecutorTrace(
+            agent="agent_matching",
+            instruction=task.instruction,
+            reply=reply,
+            tool_calls_made=[tool_name],
+            tool_outputs=[{"tool": tool_name, "output": tool_output}],
+        )
+        return trace, {"ranked_matches": ranked}
+
+    def render_mermaid(self, include_worker: bool = False) -> str:
+        """Render the compiled LangGraph topology as a Mermaid flowchart string.
+
+        Args:
+            include_worker: When ``True``, render the scoring/self-critique
+                worker subgraph instead of the top-level matching graph.
+
+        Returns:
+            Mermaid syntax string representing the graph.
+        """
+        graph = self._worker_graph if include_worker else self._graph
+        return str(graph.get_graph().draw_mermaid())
+
+
+# Backwards-compatible aliases
+build_evaluation_worker_graph = build_offer_scoring_loop
+JobMatchOrchestrator = MatchingWorkflow

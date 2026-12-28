@@ -19,39 +19,36 @@ from rich.panel import Panel
 from rich.table import Table
 
 from job_match_agent import __version__
-from job_match_agent.application_drafter import ApplicationDrafter
-from job_match_agent.ats_checker import ATSCompatibilityChecker
-from job_match_agent.company_researcher import CompanyResearcher
-from job_match_agent.cv_parser import CVProfileParser
-from job_match_agent.graph import (
+from job_match_agent.agents.matching_workflow import MatchingWorkflow
+from job_match_agent.config import (
     ALL_AGENT_SPECS,
-    TOOL_CATALOG,
-    JobMatchOrchestrator,
-    MultiAgentOrchestrator,
-)
-from job_match_agent.job_source import (
-    JsonJobSource,
-    MultiSourceJobAggregator,
-    ProfileLoader,
-)
-from job_match_agent.llm_client import (
-    LangChainOpenAIClient,
-    LLMClientError,
-    SupportsJsonCompletion,
-)
-from job_match_agent.models import (
     AgentLLMSettings,
     AgentRole,
+    LLMSettings,
+)
+from job_match_agent.graph import TOOL_CATALOG, MainOrchestrator
+from job_match_agent.models import (
     ApplicationDraftResult,
     ATSCompatibilityReport,
     CandidateProfile,
     CompanyResearchBrief,
     JobMatchResult,
-    LLMSettings,
     SkillGapReport,
 )
-from job_match_agent.offer_loader import SingleOfferLoader
-from job_match_agent.skill_gap_advisor import SkillGapAdvisor
+from job_match_agent.services import (
+    ApplicationDrafter,
+    ATSCompatibilityChecker,
+    CompanyResearcher,
+    CVProfileParser,
+    JsonJobSource,
+    LangChainOpenAIClient,
+    LLMClientError,
+    MultiSourceJobAggregator,
+    ProfileLoader,
+    SingleOfferLoader,
+    SkillGapAdvisor,
+    SupportsJsonCompletion,
+)
 
 LIVE_LOG_PATH = Path(".cache/live_terminal.log")
 
@@ -1033,14 +1030,14 @@ class JobAgentCLI:
 
     def _execute_orchestrator(
         self,
-        orchestrator: JobMatchOrchestrator,
+        orchestrator: MatchingWorkflow,
         initial_state: dict[str, object],
         thread_id: str,
     ) -> dict[str, object]:
         """Run the LangGraph orchestrator and handle any HITL interrupt loops.
 
         Args:
-            orchestrator: Compiled ``JobMatchOrchestrator`` instance.
+            orchestrator: Compiled ``MatchingWorkflow`` instance.
             initial_state: Initial ``OrchestrationState`` mapping.
             thread_id: Checkpoint thread ID for stateful execution.
 
@@ -1074,7 +1071,7 @@ class JobAgentCLI:
         profile_client = self._llm_client or LangChainOpenAIClient(
             settings=profile_settings
         )
-        orchestrator = JobMatchOrchestrator(
+        orchestrator = MatchingWorkflow(
             llm_client=client,
             cv_parser=CVProfileParser(llm_client=profile_client),
             on_progress=lambda job: self._console.print(
@@ -1189,7 +1186,7 @@ class JobAgentCLI:
         profile_client = self._llm_client or LangChainOpenAIClient(
             settings=profile_settings
         )
-        orchestrator = JobMatchOrchestrator(
+        orchestrator = MatchingWorkflow(
             llm_client=client,
             cv_parser=CVProfileParser(llm_client=profile_client),
             on_progress=lambda job: self._console.print(
@@ -1693,15 +1690,15 @@ class JobAgentCLI:
         """
         client = self._llm_client or LangChainOpenAIClient(settings=LLMSettings())
         if getattr(args, "multi_agent", False):
-            multi_agent = MultiAgentOrchestrator(
+            main_graph = MainOrchestrator(
                 settings=LLMSettings(),
                 llm_client=client,
                 chat_model=self._chat_model,
             )
-            mermaid = multi_agent.render_mermaid()
+            mermaid = main_graph.render_mermaid(include_subgraphs=args.subgraph)
         else:
-            orchestrator = JobMatchOrchestrator(llm_client=client)
-            mermaid = orchestrator.render_mermaid(include_worker=args.subgraph)
+            workflow = MatchingWorkflow(llm_client=client)
+            mermaid = workflow.render_mermaid(include_worker=args.subgraph)
         self._console.print(mermaid)
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -1758,9 +1755,10 @@ class JobAgentCLI:
             )
             role_model = resolved_settings.for_role(spec.role).model
             tier_text = spec.recommended_tier or "General"
+            mode_label = spec.execution_mode
             table.add_row(
                 f"{spec.role}\n({spec.display_name})",
-                f"{role_model}\n[dim]{tier_text}[/dim]",
+                f"{role_model}\n[dim]{mode_label} · {tier_text}[/dim]",
                 spec.scope,
                 "\n".join(spec.actions),
                 tools_label,
@@ -1861,7 +1859,7 @@ class JobAgentCLI:
         agent_settings = self._resolve_agent_llm_settings(args)
         settings = agent_settings.default
 
-        orchestrator = MultiAgentOrchestrator(
+        orchestrator = MainOrchestrator(
             settings=settings,
             llm_client=self._llm_client,
             chat_model=self._chat_model,

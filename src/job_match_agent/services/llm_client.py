@@ -11,7 +11,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ValidationError
 
-from job_match_agent.models import LLMSettings
+from job_match_agent.config.llm_config import LLMSettings
 
 TModel = TypeVar("TModel", bound=BaseModel)
 

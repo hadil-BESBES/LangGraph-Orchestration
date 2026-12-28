@@ -11,12 +11,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 import httpx
 from pydantic import ValidationError
 
-from job_match_agent.llm_client import LLMClientError, SupportsJsonCompletion
 from job_match_agent.models import (
     CompanyResearchBrief,
     CompanySearchResult,
     CompanySummaryPayload,
 )
+from job_match_agent.services.llm_client import LLMClientError, SupportsJsonCompletion
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")

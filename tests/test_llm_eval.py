@@ -14,15 +14,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from job_match_agent.application_drafter import ApplicationDrafter
-from job_match_agent.ats_checker import ATSCompatibilityChecker
-from job_match_agent.cv_parser import CVProfileParser
-from job_match_agent.graph.multi_agent import ScopingRouter
-from job_match_agent.graph.workflow import (
+from job_match_agent.agents.matching_workflow import (
     JobMatchOrchestrator,
     build_evaluation_worker_graph,
 )
-from job_match_agent.llm_client import LangChainOpenAIClient
+from job_match_agent.agents.router_agent import ScopingRouter
 from job_match_agent.models import (
     AGENT_LLM_ENV_PREFIXES,
     AgentLLMSettings,
@@ -30,7 +26,11 @@ from job_match_agent.models import (
     CandidateProfile,
     JobOffer,
 )
-from job_match_agent.skill_gap_advisor import SkillGapAdvisor
+from job_match_agent.services.application_drafter import ApplicationDrafter
+from job_match_agent.services.ats_checker import ATSCompatibilityChecker
+from job_match_agent.services.cv_parser import CVProfileParser
+from job_match_agent.services.llm_client import LangChainOpenAIClient
+from job_match_agent.services.skill_gap_advisor import SkillGapAdvisor
 
 pytestmark = pytest.mark.eval
 
