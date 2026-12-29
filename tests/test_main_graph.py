@@ -1939,3 +1939,273 @@ def test_step_count_and_empty_discovery_recovery_guard(tmp_path: Path) -> None:
     assert turn.action == "direct_reply"
     assert "No matching offers" in turn.reply
     assert len(scoping_llm.prompts) == 2
+
+
+def test_is_confirmation_message_en_fr_and_rejects_edits() -> None:
+    """_is_confirmation_message should match short EN/FR confirmations only."""
+    from job_match_agent.graph.main_graph import _is_confirmation_message
+
+    for phrase in (
+        "confirm",
+        "Looks good!",
+        "oui",
+        "c'est bon",
+        "c’est bon",
+        "valider",
+        "parfait.",
+        "OK",
+    ):
+        assert _is_confirmation_message(phrase) is True, phrase
+
+    for phrase in (
+        "",
+        "yes, change my location to Lyon",
+        "confirm and search jobs",
+        "update my skills",
+    ):
+        assert _is_confirmation_message(phrase) is False, phrase
+
+
+def test_router_synthesize_edge_cases_and_format_history_truncation() -> None:
+    """RouterAgent.synthesize and _format_history should handle edge cases cleanly."""
+    llm = _ScriptedScopingLLM([json.dumps({"reply": "   "})])
+    router = RouterAgent(llm_client=llm)
+
+    assert router.synthesize("q", []) == "No executor agents ran for this request."
+    assert len(llm.prompts) == 0
+
+    single_trace = ExecutorTrace(
+        agent="agent_discovery", instruction="Find jobs", reply="Found 2 roles."
+    )
+    assert router.synthesize("q", [single_trace]) == "Found 2 roles."
+    empty_single = ExecutorTrace(
+        agent="agent_discovery", instruction="Find jobs", reply=""
+    )
+    assert router.synthesize("q", [empty_single]) == "(no response)"
+    assert len(llm.prompts) == 0
+
+    multi_traces = [
+        ExecutorTrace(agent="agent_discovery", instruction="Search", reply="2 offers."),
+        ExecutorTrace(
+            agent="agent_matching", instruction="Match", reply="Top: 90/100."
+        ),
+    ]
+    blank_fallback = router.synthesize("q", multi_traces)
+    assert "### Discovery Agent" in blank_fallback
+    assert "### Matching Agent" in blank_fallback
+
+    class _BoomLLM:
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            del system_prompt, user_prompt
+            raise RuntimeError("boom")
+
+    err_fallback = RouterAgent(llm_client=_BoomLLM()).synthesize("q", multi_traces)
+    assert "### Discovery Agent" in err_fallback
+    assert "Top: 90/100." in err_fallback
+
+    assert RouterAgent._format_history([]) == "(none)"
+    history = [HumanMessage(content=f"msg-{i}-" + ("x" * 300)) for i in range(8)]
+    formatted = RouterAgent._format_history(history)
+    lines = formatted.splitlines()
+    assert len(lines) == 6
+    assert "msg-0-" not in formatted
+    assert "msg-2-" in formatted
+    assert "msg-7-" in formatted
+    for line in lines:
+        _, _, content_part = line.partition(": ")
+        assert len(content_part) == 240
+
+
+def test_enforce_task_prerequisites_remaining_branches() -> None:
+    """Prerequisite guards cover non-delegate, application PDF, compare, and hints."""
+    direct = ScopingDecision(action="direct_reply", reply="Hello!")
+    assert enforce_task_prerequisites(direct, {"user_input": "hi"}) == direct
+
+    app_decision = ScopingDecision(
+        action="delegate",
+        tasks=[AgentTask(agent="agent_application", instruction="Draft letter")],
+    )
+    app_clarify = enforce_task_prerequisites(
+        app_decision,
+        {"user_input": "Draft my cover letter"},
+    )
+    assert app_clarify.action == "clarify"
+    assert "PDF CV" in app_clarify.reply
+
+    app_with_pdf = enforce_task_prerequisites(
+        app_decision,
+        {"user_input": "Draft my cover letter using my_cv.pdf"},
+    )
+    assert app_with_pdf.action == "delegate"
+    assert app_with_pdf.tasks[0].agent == "agent_profile"
+    assert app_with_pdf.tasks[0].params["pdf_path"] == "my_cv.pdf"
+    assert app_with_pdf.tasks[1].agent == "agent_application"
+
+    compare_decision = ScopingDecision(
+        action="delegate",
+        tasks=[
+            AgentTask(
+                agent="agent_matching",
+                instruction="Compare offer",
+                params={"mode": "compare", "live": False},
+            )
+        ],
+    )
+    compare_out = enforce_task_prerequisites(
+        compare_decision,
+        {"user_input": "Compare offer", "active_profile_path": "p.json"},
+    )
+    assert compare_out.tasks[0].params["live"] is False
+
+    disc_then_match = ScopingDecision(
+        action="delegate",
+        tasks=[
+            AgentTask(agent="agent_discovery", instruction="Browse offers"),
+            AgentTask(
+                agent="agent_matching",
+                instruction="Score offers",
+                params={"live": False},
+            ),
+        ],
+    )
+    disc_out = enforce_task_prerequisites(
+        disc_then_match,
+        {"user_input": "Find and score", "active_profile_path": "p.json"},
+    )
+    assert disc_out.tasks[1].params["live"] is False
+
+    sample_out = enforce_task_prerequisites(
+        ScopingDecision(
+            action="delegate",
+            tasks=[AgentTask(agent="agent_matching", instruction="Match sample jobs")],
+        ),
+        {"user_input": "Match against the sample profile"},
+    )
+    assert sample_out.action == "delegate"
+    assert sample_out.tasks[0].agent == "agent_matching"
+
+    param_profile_out = enforce_task_prerequisites(
+        ScopingDecision(
+            action="delegate",
+            tasks=[
+                AgentTask(
+                    agent="agent_matching",
+                    instruction="Match jobs",
+                    params={"profile_path": "p.json"},
+                )
+            ],
+        ),
+        {"user_input": "Rank jobs"},
+    )
+    assert param_profile_out.action == "delegate"
+    assert param_profile_out.tasks[0].agent == "agent_matching"
+
+
+def test_main_orchestrator_step_count_cap_and_blackboard_sync_edges(
+    tmp_path: Path,
+) -> None:
+    """Orchestrator enforces _MAX_STEPS=8 and syncs empty offers and ATS reports."""
+    from job_match_agent.models import ATSCompatibilityReport
+
+    ten_tasks = [
+        {"agent": "agent_discovery", "instruction": f"Search batch {i}"}
+        for i in range(10)
+    ]
+    scoping_llm = _ScriptedScopingLLM(
+        [
+            json.dumps(
+                {
+                    "action": "delegate",
+                    "reply": "",
+                    "tasks": ten_tasks,
+                    "reasoning": "Over-limit plan.",
+                }
+            ),
+            json.dumps({"reply": "Stopped safely after 8 steps."}),
+        ]
+    )
+
+    def _fake_bind_tools(tools: list[Any]) -> MagicMock:
+        del tools
+        runnable = MagicMock()
+
+        def _invoke(messages: list[BaseMessage]) -> AIMessage:
+            last = messages[-1]
+            if getattr(last, "type", "") == "tool":
+                return AIMessage(content="Batch done.")
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_job_offers",
+                        "args": {
+                            "live": False,
+                            "jobs_path": str(
+                                REPO_ROOT / "examples" / "sample_jobs.json"
+                            ),
+                            "limit": 1,
+                        },
+                        "id": "call_step",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        runnable.invoke.side_effect = _invoke
+        return runnable
+
+    fake_chat_model = MagicMock()
+    fake_chat_model.bind_tools.side_effect = _fake_bind_tools
+
+    orchestrator = MainOrchestrator(
+        settings=LLMSettings(),
+        llm_client=_FakeToolBackendLLM(),
+        chat_model=fake_chat_model,
+        router_agent=RouterAgent(llm_client=scoping_llm),
+        profile_cache_dir=tmp_path,
+    )
+    turn = orchestrator.chat("Run 10 batches", thread_id="step-cap-1")
+    assert turn.action == "delegate"
+    assert len(turn.agents_invoked) == 8
+    assert "Stopped safely after 8 steps." in turn.reply
+
+    # Empty search_job_offers clears Blackboard offer fields
+    empty_trace = ExecutorTrace(
+        agent="agent_discovery",
+        instruction="Search",
+        reply="0 offers",
+        tool_calls_made=["search_job_offers"],
+        tool_outputs=[{"tool": "search_job_offers", "output": {"offers": []}}],
+    )
+    cleared = orchestrator._sync_blackboard_after_trace(
+        {"step_count": 0, "active_offers_path": "old.json", "active_offers_count": 5},
+        empty_trace,
+        thread_id="sync-1",
+    )
+    assert cleared["step_count"] == 1
+    assert cleared["job_offers"] == []
+    assert cleared["active_offers_path"] == ""
+    assert cleared["active_offers_count"] == 0
+
+    # check_cv_ats populates ats_report as ATSCompatibilityReport
+    sample_report = ATSCompatibilityReport(
+        source_file="cv.pdf",
+        ats_score_percent=88,
+        executive_summary="Solid ATS compatibility.",
+    )
+    ats_trace = ExecutorTrace(
+        agent="agent_cv",
+        instruction="Check ATS",
+        reply="88%",
+        tool_calls_made=["check_cv_ats"],
+        tool_outputs=[
+            {"tool": "check_cv_ats", "output": {"report": sample_report.model_dump()}}
+        ],
+    )
+    ats_updates = orchestrator._sync_blackboard_after_trace(
+        {"step_count": 1},
+        ats_trace,
+        thread_id="sync-1",
+    )
+    assert isinstance(ats_updates["ats_report"], ATSCompatibilityReport)
+    assert ats_updates["ats_report"].ats_score_percent == 88

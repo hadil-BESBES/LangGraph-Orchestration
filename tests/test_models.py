@@ -243,3 +243,118 @@ def test_candidate_profile_aliases_structured_history_and_literals() -> None:
     assert coerced.education[0].graduation_year == "2022"
     assert coerced.education[0].institution == ""
     assert coerced.education[0].field_of_study == ""
+
+
+def test_payload_model_coercions_readiness_and_bounds() -> None:
+    """Payload models coerce LLM nulls/floats and enforce bounds and tiers."""
+    from job_match_agent.models import (
+        AgentTask,
+        ApplicationDraftPayload,
+        ATSCoachingPayload,
+        ATSCompatibilityReport,
+        LLMJobEvaluation,
+        ScopingDecision,
+        SkillGapPayload,
+        SkillGapReport,
+    )
+
+    eval_payload = LLMJobEvaluation.model_validate(
+        {
+            "score": 84.6,
+            "matching_skills": None,
+            "missing_skills": None,
+            "criteria_alignment": None,
+            "tailored_pitch": "Good fit.",
+        }
+    )
+    assert eval_payload.score == 85
+    assert eval_payload.matching_skills == []
+    assert eval_payload.missing_skills == []
+    assert eval_payload.criteria_alignment == ""
+
+    draft_payload = ApplicationDraftPayload.model_validate(
+        {
+            "subject_line": "Hi",
+            "cover_letter": "Letter body.",
+            "recruiter_email": "Email body.",
+            "linkedin_message": "LinkedIn note.",
+            "key_talking_points": None,
+        }
+    )
+    assert draft_payload.key_talking_points == []
+
+    gap_payload = SkillGapPayload.model_validate(
+        {
+            "priority_missing_skills": None,
+            "transferable_strengths": None,
+            "cv_bullet_suggestions": None,
+            "upskilling_roadmap": None,
+            "executive_summary": "Focused growth plan.",
+        }
+    )
+    assert gap_payload.priority_missing_skills == []
+    assert gap_payload.transferable_strengths == []
+    assert gap_payload.cv_bullet_suggestions == []
+    assert gap_payload.upskilling_roadmap == []
+
+    ats_payload = ATSCoachingPayload.model_validate(
+        {
+            "executive_summary": "Looks good overall.",
+            "recommendations": None,
+        }
+    )
+    assert ats_payload.recommendations == []
+
+    task = AgentTask.model_validate(
+        {"agent": "agent_matching", "instruction": "Score jobs", "params": None}
+    )
+    assert task.params == {}
+
+    decision = ScopingDecision.model_validate(
+        {
+            "action": "direct_reply",
+            "reply": "Hello!",
+            "tasks": None,
+            "reasoning": None,
+        }
+    )
+    assert decision.tasks == []
+    assert decision.reasoning == ""
+
+    assert (
+        ATSCompatibilityReport(
+            source_file="cv.pdf",
+            ats_score_percent=80,
+            executive_summary="Ready.",
+        ).readiness_label
+        == "ATS-Ready"
+    )
+    assert (
+        ATSCompatibilityReport(
+            source_file="cv.pdf",
+            ats_score_percent=65,
+            executive_summary="Needs polish.",
+        ).readiness_label
+        == "Needs Polish"
+    )
+    assert (
+        ATSCompatibilityReport(
+            source_file="cv.pdf",
+            ats_score_percent=59,
+            executive_summary="High risk.",
+        ).readiness_label
+        == "High Risk"
+    )
+
+    with pytest.raises(ValidationError):
+        SkillGapReport(
+            candidate_name="Alex",
+            timeframe_weeks=0,
+            executive_summary="Too short timeframe.",
+        )
+    with pytest.raises(ValidationError):
+        SkillGapReport(
+            candidate_name="Alex",
+            timeframe_weeks=25,
+            executive_summary="Too long timeframe.",
+        )

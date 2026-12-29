@@ -556,3 +556,78 @@ def test_worker_subgraph_retries_on_ungrounded_matching_skills() -> None:
     assert ranked[0].evaluation_attempts == 2
     assert ranked[0].matching_skills == ["Python"]
     assert "Rust" in llm.calls[1]
+
+
+def test_resolve_hitl_selection_variants_and_errors() -> None:
+    """_resolve_hitl_selection should handle all, CSV dedup, invalid IDs, and types."""
+    from job_match_agent.agents.matching_workflow import _resolve_hitl_selection
+
+    jobs = [
+        JobOffer(id="j1", title="T1", company="C1", description="D1"),
+        JobOffer(id="j2", title="T2", company="C2", description="D2"),
+        JobOffer(id="j3", title="T3", company="C3", description="D3"),
+    ]
+    assert _resolve_hitl_selection(jobs, None) == jobs
+    assert _resolve_hitl_selection(jobs, "") == jobs
+    assert _resolve_hitl_selection(jobs, "all") == jobs
+    assert _resolve_hitl_selection(jobs, ["all"]) == jobs
+    assert [j.id for j in _resolve_hitl_selection(jobs, "2, j1, 2")] == ["j2", "j1"]
+
+    with pytest.raises(ValueError, match="No valid job IDs or indices matched"):
+        _resolve_hitl_selection(jobs, "99, unknown")
+
+    with pytest.raises(ValueError, match="Unsupported HITL selection payload"):
+        _resolve_hitl_selection(jobs, 123)
+
+
+def test_evaluation_critic_score_extremes_overrides_and_empty_markdown() -> None:
+    """Verify critic extreme score checks, override promotion, and empty markdown."""
+    from job_match_agent.agents.matching_workflow import (
+        _apply_overrides_dict,
+        format_match_results_markdown,
+    )
+
+    critic = EvaluationCritic()
+    profile = _sample_profile()
+    job = JobOffer(id="ext-1", title="AI Engineer", company="ExtCo", description="Py")
+
+    low_extreme = JobMatchResult(
+        job=job,
+        score=15,
+        matching_skills=["Python", "Pydantic", "LangGraph"],
+        missing_skills=[],
+        tailored_pitch="Strong match across all listed skills.",
+    )
+    low_verdict = critic.evaluate(profile, job, low_extreme)
+    assert not low_verdict.passed
+    assert "Score <= 20" in low_verdict.feedback
+
+    high_extreme = JobMatchResult(
+        job=job,
+        score=85,
+        matching_skills=[],
+        missing_skills=["Rust"],
+        tailored_pitch="Strong overall alignment for this role.",
+    )
+    high_verdict = critic.evaluate(profile, job, high_extreme)
+    assert not high_verdict.passed
+    assert "Score >= 80" in high_verdict.feedback
+
+    base_with_kw = profile.model_copy(update={"keywords": ["CDI", "Python"]})
+    overridden = _apply_overrides_dict(
+        base_with_kw,
+        {
+            "contract_types": ["CDD", "CDI"],
+            "experience_level": "Senior",
+            "domains": ["FinTech"],
+        },
+    )
+    assert overridden.experience_level == "Senior"
+    assert overridden.domains == ["FinTech"]
+    assert overridden.contract_types == ["CDD", "CDI"]
+    assert "CDD" in overridden.keywords
+    assert [kw.lower() for kw in overridden.keywords].count("cdi") == 1
+
+    empty_md = format_match_results_markdown([], warnings=["adzuna failed"])
+    assert "No matching job offers" in empty_md
+    assert "Warnings: adzuna failed" in empty_md

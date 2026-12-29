@@ -331,3 +331,81 @@ def test_ats_line_based_sections_and_layout_risk_heuristics() -> None:
     assert any(
         rec.category == "Layout & ATS Structure" for rec in table_report.recommendations
     )
+
+
+def test_deterministic_auditor_encoding_length_short_and_layout_risks() -> None:
+    """Flag garbled encoding, >2 pages, <150 words, box chars, and fragmentation."""
+    garbled_cv = _STRONG_CV_TEXT + "\n\ufffd\ufffd\n"
+    clean_parse = (
+        DeterministicATSAuditor(reader=_MemoryCVReader([_STRONG_CV_TEXT]))
+        .audit(Path("clean.pdf"))
+        .checks[0]
+        .score_awarded
+    )
+    garbled_report = DeterministicATSAuditor(
+        reader=_MemoryCVReader([garbled_cv])
+    ).audit(Path("garbled.pdf"))
+    assert garbled_report.checks[0].score_awarded < clean_parse
+    assert any(
+        rec.category == "Parseability"
+        and rec.priority == "high"
+        and "unicode" in rec.issue.lower()
+        for rec in garbled_report.recommendations
+    )
+
+    page = "Python FastAPI engineer building APIs. " * 20
+    three_page_report = DeterministicATSAuditor(
+        reader=_MemoryCVReader([page, page, page])
+    ).audit(Path("long.pdf"))
+    assert any(rec.category == "Length" for rec in three_page_report.recommendations)
+
+    short_cv = "Summary\n" + "Python FastAPI Docker backend engineer " * 8
+    short_report = DeterministicATSAuditor(reader=_MemoryCVReader([short_cv])).audit(
+        Path("short.pdf")
+    )
+    assert 30 <= short_report.word_count < 150
+    assert any(
+        rec.category == "Parseability" and rec.priority == "medium"
+        for rec in short_report.recommendations
+    )
+
+    box_cv = _STRONG_CV_TEXT + "\n┌────┐\n│ CV │\n└────┘\n"
+    box_report = DeterministicATSAuditor(reader=_MemoryCVReader([box_cv])).audit(
+        Path("box.pdf")
+    )
+    assert any(
+        rec.category == "Layout & ATS Structure"
+        and rec.priority == "high"
+        and "box-drawing" in rec.issue.lower()
+        for rec in box_report.recommendations
+    )
+
+    fragmented_lines = [
+        "Python",
+        "Docker",
+        "FastAPI",
+        "Redis",
+        "Pytest",
+        "Git",
+        "Linux",
+        "SQL",
+        "Cloud",
+        "AWS",
+        "GCP",
+        "Azure",
+        "Terraform",
+        "Kafka",
+        "Spark",
+        "Airflow",
+        "Built scalable backend services with automated tests and CI pipelines.",
+        "Managed production deployments across multiple regions with monitoring.",
+    ]
+    frag_report = DeterministicATSAuditor(
+        reader=_MemoryCVReader(["\n".join(fragmented_lines)])
+    ).audit(Path("frag.pdf"))
+    assert any(
+        rec.category == "Layout & ATS Structure"
+        and rec.priority == "high"
+        and "fragmentation" in rec.issue.lower()
+        for rec in frag_report.recommendations
+    )
