@@ -732,3 +732,51 @@ def test_aggregator_auto_enables_configured_fr_eu_sources(
     assert len(names_with_keys) == 7
     assert "francetravail" in names_with_keys
     assert "adzuna" in names_with_keys
+
+
+def test_text_matching_empty_terms_unspecified_seniority_and_us_only_gating() -> None:
+    """Verify empty-term guards, Unspecified seniority rank, and US-only penalty."""
+    from job_match_agent.models import JobOffer
+    from job_match_agent.services.text_matching import (
+        contains_term,
+        infer_offer_seniority_rank,
+        matches_any_synonym,
+        profile_relevance_score,
+    )
+
+    assert contains_term("Python", "") is False
+    assert matches_any_synonym("Python", "   ") is False
+
+    unspecified_offer = JobOffer(
+        id="u-1",
+        title="Software Engineer",
+        company="Co",
+        experience_level="Unspecified",
+        description="Build apps.",
+    )
+    assert infer_offer_seniority_rank(unspecified_offer) is None
+
+    us_only_offer = JobOffer(
+        id="us-1",
+        title="Python Engineer",
+        company="USCo",
+        location="Remote (US)",
+        description="US only position building Python APIs.",
+    )
+    paris_profile = CandidateProfile(
+        name="Alex",
+        title="Python Engineer",
+        years_experience=2,
+        skills=["Python"],
+        preferred_locations=["Paris"],
+    )
+    us_profile = CandidateProfile(
+        name="Jordan",
+        title="Python Engineer",
+        years_experience=2,
+        skills=["Python"],
+        preferred_locations=["New York, US"],
+    )
+    assert profile_relevance_score(us_only_offer, paris_profile) < (
+        profile_relevance_score(us_only_offer, us_profile)
+    )

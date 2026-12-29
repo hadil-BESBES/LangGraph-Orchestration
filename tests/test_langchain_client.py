@@ -105,3 +105,34 @@ def test_langchain_client_wraps_connection_errors() -> None:
     client = LangChainOpenAIClient(settings=LLMSettings(), chat_model=fake_chat)
     with pytest.raises(LLMClientError, match="Failed to query LangChain endpoint"):
         client.complete_json("sys", "usr")
+
+
+def test_langchain_client_structured_invoke_dict_return_and_validation_error() -> None:
+    """structured_invoke validates dict returns and wraps fallback schema errors."""
+    dict_runnable = MagicMock()
+    dict_runnable.invoke.return_value = {
+        "score": 82,
+        "matching_skills": ["Python"],
+        "missing_skills": [],
+        "criteria_alignment": "Strong.",
+        "tailored_pitch": "Good Python background.",
+    }
+    chat_dict = MagicMock()
+    chat_dict.with_structured_output.return_value = dict_runnable
+
+    client_dict = LangChainOpenAIClient(settings=LLMSettings(), chat_model=chat_dict)
+    parsed = client_dict.structured_invoke(LLMJobEvaluation, "sys", "usr")
+    assert isinstance(parsed, LLMJobEvaluation)
+    assert parsed.score == 82
+
+    broken_structured = MagicMock()
+    broken_structured.invoke.side_effect = RuntimeError("json_mode unsupported")
+    invalid_bound = MagicMock()
+    invalid_bound.invoke.return_value = SimpleNamespace(content='{"score": 500}')
+    chat_bad = MagicMock()
+    chat_bad.with_structured_output.return_value = broken_structured
+    chat_bad.bind.return_value = invalid_bound
+
+    client_bad = LangChainOpenAIClient(settings=LLMSettings(), chat_model=chat_bad)
+    with pytest.raises(LLMClientError, match="did not match LLMJobEvaluation schema"):
+        client_bad.structured_invoke(LLMJobEvaluation, "sys", "usr")

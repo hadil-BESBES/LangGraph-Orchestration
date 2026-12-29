@@ -218,3 +218,62 @@ def test_cli_compare_command_end_to_end(
         ]
     )
     assert code_missing == 1
+
+
+def test_single_offer_loader_graph_json_ld_telecommute_and_error_edges(
+    tmp_path: Path,
+) -> None:
+    """SingleOfferLoader handles @graph TELECOMMUTE, list contracts, and errors."""
+    graph_html = """
+    <html>
+      <head>
+        <script type="application/ld+json">
+        {
+          "@context": "https://schema.org/",
+          "@graph": [
+            {"@type": "WebSite", "name": "Example"},
+            {
+              "@type": ["JobPosting"],
+              "title": "Remote ML Engineer",
+              "hiringOrganization": "GraphLabs",
+              "employmentType": ["FULL_TIME", "CONTRACT"],
+              "jobLocationType": "TELECOMMUTE",
+              "description": "<p>Build ML systems and Python APIs remotely.</p>"
+            }
+          ]
+        }
+        </script>
+      </head>
+      <body>ignored</body>
+    </html>
+    """
+    client_graph = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, text=graph_html))
+    )
+    offer = SingleOfferLoader(http_client=client_graph).load_from_url(
+        "https://example.com/jobs/graph"
+    )
+    assert offer.title == "Remote ML Engineer"
+    assert offer.company == "GraphLabs"
+    assert offer.location == "Remote"
+    assert offer.contract_type == "FULL_TIME, CONTRACT"
+
+    empty_file = tmp_path / "empty.txt"
+    empty_file.write_text("   \n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Job offer file is empty"):
+        SingleOfferLoader().load_from_file(empty_file)
+
+    client_tiny = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, text="<html><body>Too short</body></html>")
+        )
+    )
+    with pytest.raises(ValueError, match="Could not extract enough job text"):
+        SingleOfferLoader(http_client=client_tiny).load_from_url(
+            "https://example.com/tiny"
+        )
+
+    with pytest.raises(
+        ValueError, match="Provide offer_url, offer_file, or offer_text."
+    ):
+        SingleOfferLoader().load()
